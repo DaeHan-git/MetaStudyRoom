@@ -13,7 +13,6 @@ public class RoomUIController : MonoBehaviour
     public GameObject roomListPanel;
     public GameObject createRoomPanel;
     public GameObject mapSelectPanel;
-    public AvatarSelectManager avatarSelectPrefab;
 
     [Header("2. 방 목록 화면")]
     public TMP_InputField searchInput;
@@ -61,8 +60,6 @@ public class RoomUIController : MonoBehaviour
 
     const string Coding = "코딩", Language = "어학", Certificate = "자격증";
     bool enteringRoom;
-    bool creatingRoomAfterMap;
-    AvatarSelectManager avatarSelectPanel;
 
     // 이전 버전에서 드롭다운에 사용하던 프로그래밍 표기도 같은 탭에서 찾는다.
     static string NormalizeCategory(string category)
@@ -221,22 +218,6 @@ public class RoomUIController : MonoBehaviour
     }
     void Start()
     {
-        if (avatarSelectPrefab == null)
-        {
-            Debug.LogError("RoomUIController: 아바타 선택 프리팹이 연결되지 않았습니다.");
-            enabled = false;
-            return;
-        }
-        var canvas = roomListPanel.GetComponentInParent<Canvas>();
-        if (canvas == null)
-        {
-            Debug.LogError("RoomUIController: 방 목록의 Canvas를 찾을 수 없습니다.");
-            enabled = false;
-            return;
-        }
-        avatarSelectPanel = Instantiate(avatarSelectPrefab, canvas.transform, false);
-        avatarSelectPanel.gameObject.SetActive(false);
-
         categoryDropdown.ClearOptions();
         categoryDropdown.AddOptions(new List<string> { Coding, Language, Certificate });
         privateToggle.group = null;
@@ -278,7 +259,6 @@ public class RoomUIController : MonoBehaviour
         roomListPanel.SetActive(panel == roomListPanel);
         createRoomPanel.SetActive(panel == createRoomPanel);
         mapSelectPanel.SetActive(panel == mapSelectPanel);
-        avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
     }
 
     void OpenCreate()
@@ -306,7 +286,6 @@ public class RoomUIController : MonoBehaviour
 
     void OpenMaps()
     {
-        creatingRoomAfterMap = false;
         Show(mapSelectPanel);
         SelectMap(confirmedMap);
     }
@@ -335,10 +314,7 @@ public class RoomUIController : MonoBehaviour
     {
         confirmedMap = pendingMap;
         UpdateMapLabel();
-        if (creatingRoomAfterMap)
-            FinishCreateRoom();
-        else
-            Show(createRoomPanel);
+        Show(createRoomPanel); // OpenCreate()를 부르면 입력값이 초기화됨
     }
 
     void UpdateMapLabel()
@@ -364,21 +340,6 @@ public class RoomUIController : MonoBehaviour
             return;
         }
 
-        creatingRoomAfterMap = true;
-        Show(mapSelectPanel);
-        SelectMap(confirmedMap);
-    }
-
-    void FinishCreateRoom()
-    {
-        string sceneName = GetMapSceneName(confirmedMap);
-        if (!CanEnterMap(confirmedMap, sceneName, createStatusText))
-        {
-            Show(createRoomPanel);
-            return;
-        }
-
-        string name = roomNameInput.text.Trim();
         int[] capacities = { 2, 4, 6, 8 };
         int selectedIndex = maxPeopleDropdown.value;
         int capacity = capacities[selectedIndex];
@@ -400,16 +361,15 @@ public class RoomUIController : MonoBehaviour
         {
             rooms.RemoveAt(0);
             createStatusText.text = "방을 저장하지 못했어요. 다시 시도해 주세요.";
-            Show(createRoomPanel);
             return;
         }
 
         filter = "전체";
         searchInput.SetTextWithoutNotify("");
         ClearPasswordTarget();
+        Show(roomListPanel);
         RefreshList();
         listStatusText.text = $"'{name}' 방을 만들었어요.";
-        ShowAvatar(sceneName);
     }
 
     void SetFilter(string value)
@@ -510,48 +470,26 @@ public class RoomUIController : MonoBehaviour
 
         ClearPasswordTarget();
 
-        string sceneName = GetMapSceneName(room.map);
-        if (!CanEnterMap(room.map, sceneName, listStatusText)) return;
-        ShowAvatar(sceneName);
-    }
-
-    string GetMapSceneName(string map)
-    {
-        switch (map)
+        string sceneName;
+        switch (room.map)
         {
-            case "카페": return (cafeSceneName ?? "").Trim();
-            case "도서관": return (librarySceneName ?? "").Trim();
-            case "학교": return (schoolSceneName ?? "").Trim();
-            default: return "";
+            case "카페": sceneName = cafeSceneName; break;
+            case "도서관": sceneName = librarySceneName; break;
+            case "학교": sceneName = schoolSceneName; break;
+            default:
+                listStatusText.text = $"알 수 없는 맵이에요: {room.map}";
+                return;
         }
-    }
 
-    bool CanEnterMap(string map, string sceneName, TMP_Text status)
-    {
-        if (sceneName.Length != 0 && Application.CanStreamedLevelBeLoaded(sceneName))
-            return true;
-        status.text = $"{map} 씬 이름과 Scene List 등록을 확인해 주세요: {sceneName}";
-        Debug.LogError(status.text);
-        return false;
-    }
+        sceneName = (sceneName ?? "").Trim();
+        if (sceneName.Length == 0 || !Application.CanStreamedLevelBeLoaded(sceneName))
+        {
+            listStatusText.text = $"{room.map} 씬 이름과 Scene List 등록을 확인해 주세요: {sceneName}";
+            return;
+        }
 
-    void ShowAvatar(string sceneName)
-    {
-        avatarSelectPanel.Configure(
-            () =>
-            {
-                if (enteringRoom) return;
-                if (!Application.CanStreamedLevelBeLoaded(sceneName))
-                {
-                    Debug.LogError($"RoomUIController: 맵 씬을 열 수 없습니다: {sceneName}");
-                    Show(roomListPanel);
-                    listStatusText.text = "맵 씬을 열 수 없습니다. Scene List를 확인해 주세요.";
-                    return;
-                }
-                enteringRoom = true;
-                SceneManager.LoadSceneAsync(sceneName);
-            },
-            () => Show(roomListPanel));
-        Show(avatarSelectPanel.gameObject);
+        enteringRoom = true;
+        listStatusText.text = $"{room.map}에 입장하는 중이에요...";
+        SceneManager.LoadSceneAsync(sceneName);
     }
 }
