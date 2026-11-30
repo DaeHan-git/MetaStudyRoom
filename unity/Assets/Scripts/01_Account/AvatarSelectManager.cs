@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -8,6 +9,14 @@ public class AvatarSelectManager : MonoBehaviour
     [SerializeField] private Toggle[] avatarToggles;         // AvatarItem 1~4 토글 배열
 
     private const string AVATAR_KEY = "SelectedAvatarIndex"; // 저장할 데이터 키 값
+    private Action onSave;
+    private Action onBack;
+
+    public void Configure(Action save, Action back)
+    {
+        onSave = save;
+        onBack = back;
+    }
 
     private void Start()
     {
@@ -47,8 +56,10 @@ public class AvatarSelectManager : MonoBehaviour
 
             Debug.Log($"[아바타 저장 완료] 선택된 아바타 인덱스: {selectedIndex}");
 
-            // TODO: 다음 UI 화면이 준비되면 아래에 씬 이동이나 패널 전환 코드 추가
-            // SceneManager.LoadScene("NextSceneName");
+            if (onSave == null)
+                Debug.LogError("AvatarSelectManager: 아바타 저장 후 이동할 화면이 연결되지 않았습니다.");
+            else
+                onSave();
         }
         else
         {
@@ -59,7 +70,9 @@ public class AvatarSelectManager : MonoBehaviour
     // 뒤로가기 버튼 클릭 시 호출되는 함수
     public void OnClickBack()
     {
-        Debug.Log("뒤로가기 버튼 클릭됨");
-        // TODO: 이전 UI 화면 전환 코드 추가
+        if (onBack == null)
+            Debug.LogError("AvatarSelectManager: 돌아갈 화면이 연결되지 않았습니다.");
+        else
+            onBack();
     }
 }

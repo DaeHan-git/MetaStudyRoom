@@ -9,6 +9,17 @@ public class MetaStudyUIActions : MonoBehaviour
     public void OpenStatistics() => Load("Statistics");
     public void OpenRanking() => Load("Ranking");
 
+    public void Logout()
+    {
+        if (!Application.CanStreamedLevelBeLoaded("Test_AccountScene"))
+        {
+            Debug.LogError("로그인 씬이 Scene List에 등록되지 않았습니다.");
+            return;
+        }
+        if (FirebaseManager.IsSignedIn) AuthManager.SignOut();
+        SceneManager.LoadScene("Test_AccountScene");
+    }
+
     private void Load(string sceneName)
     {
         if (!Application.CanStreamedLevelBeLoaded(sceneName))
@@ -19,7 +30,7 @@ public class MetaStudyUIActions : MonoBehaviour
         SceneManager.LoadScene(sceneName);
     }
 
-    public void EnterStudyRoom() => Debug.Log("스터디룸 입장: 3번/4번 담당 기능과 연결 예정");
+    public void EnterStudyRoom() => Load("RoomManagementTest");
     public void SelectGroup() => Debug.Log("그룹 선택: 서버 연동 예정");
     public void ShowRewards() => Debug.Log("랭킹 보상: 서버 연동 예정");
     public void ToggleTodo(Toggle toggle) => Debug.Log("ToDo 상태 변경: " + toggle.isOn);

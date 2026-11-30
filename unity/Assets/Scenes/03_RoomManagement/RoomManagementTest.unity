@@ -3592,6 +3592,7 @@ MonoBehaviour:
   roomListPanel: {fileID: 806062586}
   createRoomPanel: {fileID: 1444441041}
   mapSelectPanel: {fileID: 183123934}
+  avatarSelectPrefab: {fileID: 8721602201934228363, guid: 3183e9e6fdd6e4644ad2914f8ffc53be, type: 3}
   searchInput: {fileID: 1035570417}
   allButton: {fileID: 331065918}
   codingButton: {fileID: 1619298199}

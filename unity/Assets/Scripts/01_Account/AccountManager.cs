@@ -2,6 +2,7 @@ using System;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
 using TMPro;
 
 public class AccountManager : MonoBehaviour
@@ -326,6 +327,13 @@ public class AccountManager : MonoBehaviour
         profileText.text = $"안녕하세요, {nickname}님";
         profilePanel.SetActive(true);
         SetStatus("");
+        if (!Application.CanStreamedLevelBeLoaded("Home"))
+        {
+            SetStatus("홈 화면을 열 수 없습니다. Scene List를 확인해 주세요.");
+            Debug.LogError("AccountManager: Home 씬이 Scene List에 등록되지 않았습니다.");
+            return;
+        }
+        SceneManager.LoadScene("Home");
     }
 
     private void BeginProfileRecovery()
