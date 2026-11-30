@@ -3592,6 +3592,7 @@ MonoBehaviour:
   roomListPanel: {fileID: 806062586}
   createRoomPanel: {fileID: 1444441041}
   mapSelectPanel: {fileID: 183123934}
+  avatarSelectPrefab: {fileID: 8721602201934228363, guid: 3183e9e6fdd6e4644ad2914f8ffc53be, type: 3}
   searchInput: {fileID: 1035570417}
   allButton: {fileID: 331065918}
   codingButton: {fileID: 1619298199}
@@ -3623,6 +3624,7 @@ MonoBehaviour:
   cafeImage: {fileID: 0}
   libraryImage: {fileID: 0}
   schoolImage: {fileID: 0}
+  keepRoutPrefab: {fileID: 1579015917379449146, guid: 5485bf9bfe44c204fbde09d7bf93129d, type: 3}
   cafeSceneName: StudyRoom_Cafe
   librarySceneName: StudyRoom_Library
   schoolSceneName: StudyRoom_School

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -5,6 +6,8 @@ using UnityEngine.SceneManagement;
 
 public class PlayerJoystickMovement : MonoBehaviour
 {
+    public static PlayerJoystickMovement Instance { get; private set; }
+
     [Header("Persistence")]
     [Tooltip("씬 전환 시 플레이어 오브젝트를 파괴하지 않고 유지합니다.")]
     public bool keepAcrossScenes = true;
@@ -30,7 +33,6 @@ public class PlayerJoystickMovement : MonoBehaviour
     private TextMeshProUGUI sitTimerText;
     private float sittingTime = 0f;
 
-
     [Header("Away Mode Reference")]
     [Tooltip("자리비움(true)일 때 앉기 타이머를 일시정지하고, 공부중(false)일 때 재개합니다.")]
     public AwayModeController awayModeController;
@@ -38,6 +40,13 @@ public class PlayerJoystickMovement : MonoBehaviour
     [Header("Sitting Action Buttons UI")]
     [Tooltip("앉아있을 때 화면에 표시할 버튼들(일어서기 버튼 포함 가능)")]
     public List<GameObject> sitActionButtonObjs = new List<GameObject>();
+
+    [Header("Hide On Sit UI")]
+    [Tooltip("앉아있을 때 서서히 숨기고, 일어날 때 다시 표시할 UI 목록")]
+    public List<GameObject> hideOnSitUIObjs = new List<GameObject>();
+    public float uiFadeDuration = 0.35f; // 페이드 인/아웃에 걸리는 시간(초)
+
+    private readonly Dictionary<GameObject, Coroutine> uiFadeCoroutines = new Dictionary<GameObject, Coroutine>();
 
     private CharacterController characterController;
     private Rigidbody rb;
@@ -52,6 +61,12 @@ public class PlayerJoystickMovement : MonoBehaviour
     {
         if (keepAcrossScenes)
         {
+            if (Instance != null && Instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            Instance = this;
             DontDestroyOnLoad(gameObject);
         }
     }
@@ -61,11 +76,16 @@ public class PlayerJoystickMovement : MonoBehaviour
         SceneManager.sceneLoaded += OnSceneLoaded;
     }
 
-    
+    void OnDisable()
+    {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        if (Instance == this)
+        {
+            Instance = null;
+        }
+    }
 
-  
-
-    private void RefreshCameraReferences()
+    public void RefreshCameraReferences()
     {
         if (Camera.main != null)
         {
@@ -106,10 +126,11 @@ public class PlayerJoystickMovement : MonoBehaviour
         if (sitTimerTextObj != null)
         {
             sitTimerText = sitTimerTextObj.GetComponent<TextMeshProUGUI>();
-            sitTimerTextObj.SetActive(false);
+            SetUIImmediate(sitTimerTextObj, false);
         }
 
-        SetSitActionButtonsActive(false);
+        SetSitActionButtonsImmediate(false);
+        SetHideOnSitUIImmediate(true);
 
         if (joystickObj != null)
         {
@@ -185,6 +206,7 @@ public class PlayerJoystickMovement : MonoBehaviour
         {
             Vector3 camForward = cameraTransform.forward;
             Vector3 camRight = cameraTransform.right;
+
             camForward.y = 0f;
             camRight.y = 0f;
             camForward.Normalize();
@@ -240,10 +262,11 @@ public class PlayerJoystickMovement : MonoBehaviour
 
         if (sitTimerTextObj != null)
         {
-            sitTimerTextObj.SetActive(true);
+            StartFadeUI(sitTimerTextObj, true);
         }
 
-        SetSitActionButtonsActive(true);
+        FadeSitActionButtons(true);
+        FadeHideOnSitUI(false);
 
         transform.position = chairSitPos.position;
         transform.rotation = chairSitPos.rotation;
@@ -283,10 +306,11 @@ public class PlayerJoystickMovement : MonoBehaviour
 
         if (sitTimerTextObj != null)
         {
-            sitTimerTextObj.SetActive(false);
+            StartFadeUI(sitTimerTextObj, false);
         }
 
-        SetSitActionButtonsActive(false);
+        FadeSitActionButtons(false);
+        FadeHideOnSitUI(true);
 
         if (animator != null)
         {
@@ -305,15 +329,110 @@ public class PlayerJoystickMovement : MonoBehaviour
         }
     }
 
-    private void SetSitActionButtonsActive(bool active)
+    private void SetSitActionButtonsImmediate(bool visible)
     {
         for (int i = 0; i < sitActionButtonObjs.Count; i++)
         {
             if (sitActionButtonObjs[i] != null)
             {
-                sitActionButtonObjs[i].SetActive(active);
+                SetUIImmediate(sitActionButtonObjs[i], visible);
             }
         }
+    }
+
+    private void FadeSitActionButtons(bool fadeIn)
+    {
+        for (int i = 0; i < sitActionButtonObjs.Count; i++)
+        {
+            if (sitActionButtonObjs[i] != null)
+            {
+                StartFadeUI(sitActionButtonObjs[i], fadeIn);
+            }
+        }
+    }
+
+    private void SetHideOnSitUIImmediate(bool visible)
+    {
+        for (int i = 0; i < hideOnSitUIObjs.Count; i++)
+        {
+            if (hideOnSitUIObjs[i] != null)
+            {
+                SetUIImmediate(hideOnSitUIObjs[i], visible);
+            }
+        }
+    }
+
+    private void FadeHideOnSitUI(bool fadeIn)
+    {
+        for (int i = 0; i < hideOnSitUIObjs.Count; i++)
+        {
+            if (hideOnSitUIObjs[i] != null)
+            {
+                StartFadeUI(hideOnSitUIObjs[i], fadeIn);
+            }
+        }
+    }
+
+    private void SetUIImmediate(GameObject obj, bool visible)
+    {
+        if (obj == null) return;
+
+        CanvasGroup cg = obj.GetComponent<CanvasGroup>();
+        if (cg == null) cg = obj.AddComponent<CanvasGroup>();
+
+        cg.alpha = visible ? 1f : 0f;
+        cg.blocksRaycasts = visible;
+        obj.SetActive(visible);
+    }
+
+    private void StartFadeUI(GameObject obj, bool fadeIn)
+    {
+        if (obj == null) return;
+
+        if (uiFadeCoroutines.TryGetValue(obj, out Coroutine running) && running != null)
+        {
+            StopCoroutine(running);
+        }
+
+        uiFadeCoroutines[obj] = StartCoroutine(FadeUICoroutine(obj, fadeIn));
+    }
+
+    private IEnumerator FadeUICoroutine(GameObject obj, bool fadeIn)
+    {
+        CanvasGroup cg = obj.GetComponent<CanvasGroup>();
+        if (cg == null) cg = obj.AddComponent<CanvasGroup>();
+
+        if (fadeIn)
+        {
+            if (!obj.activeSelf)
+            {
+                cg.alpha = 0f;
+            }
+            obj.SetActive(true);
+        }
+
+        float startAlpha = cg.alpha;
+        float targetAlpha = fadeIn ? 1f : 0f;
+        float elapsed = 0f;
+
+        cg.blocksRaycasts = fadeIn;
+
+        while (elapsed < uiFadeDuration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / uiFadeDuration);
+            cg.alpha = Mathf.Lerp(startAlpha, targetAlpha, t);
+            yield return null;
+        }
+
+        cg.alpha = targetAlpha;
+
+        if (!fadeIn)
+        {
+            obj.SetActive(false);
+        }
+
+        uiFadeCoroutines.Remove(obj);
     }
 
     // 추가 버튼용 예시 메서드 (원하는 기능으로 교체/추가해서 버튼 OnClick에 연결)
@@ -322,6 +441,7 @@ public class PlayerJoystickMovement : MonoBehaviour
         if (!isLocalPlayer || !isSitting) return;
         Debug.Log("앉은 상태 추가 버튼 1 클릭");
     }
+
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         RefreshCameraReferences();
