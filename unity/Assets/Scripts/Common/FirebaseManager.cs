@@ -28,12 +28,19 @@ public static class FirebaseManager
     private static async Task InitializeCoreAsync()
     {
         var status = await FirebaseApp.CheckAndFixDependenciesAsync();
+
         if (status != DependencyStatus.Available)
-            throw new InvalidOperationException($"Firebase dependencies are unavailable: {status}");
+            throw new InvalidOperationException(
+                $"Firebase dependencies are unavailable: {status}");
 
         firestore = FirebaseFirestore.DefaultInstance;
         auth = FirebaseAuth.DefaultInstance;
         auth.StateChanged += OnAuthStateChanged;
+
+        UnityEngine.Debug.Log("[Firebase 초기화 성공]");
+
+        UnityEngine.Debug.Log("[Firebase Project ID] " +
+            FirebaseApp.DefaultInstance.Options.ProjectId);
     }
 
     private static void OnAuthStateChanged(object sender, EventArgs args)
