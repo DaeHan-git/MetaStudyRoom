@@ -1,9 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Security.Cryptography;
+using System.Threading.Tasks;
+using Firebase.Firestore;
 using TMPro;
 using Unity.Netcode;
+using Unity.Netcode.Transports.UTP;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -116,161 +117,113 @@ public class RoomUIController : MonoBehaviour
     bool creatingRoomAfterMap;
     AvatarSelectManager avatarSelectPanel;
 
-    static string NormalizeCategory(string category)
-    {
-        string label = (category ?? "").Trim();
-        return label.Replace(" ", "") == "IT/프로그래밍" ? Coding : label;
-    }
-
-    [Serializable]
-    class Room
-    {
-        public string name, category, map;
-        public int current, capacity;
-        public bool isPrivate, textChat, voiceChat;
-
-        public string passwordSalt;
-        public string passwordHash;
-
-        public string password
-        {
-            set
-            {
-                if (string.IsNullOrEmpty(value))
-                {
-                    passwordSalt = "";
-                    passwordHash = "";
-                    return;
-                }
-
-                byte[] salt = new byte[16];
-                using (var rng = RandomNumberGenerator.Create())
-                    rng.GetBytes(salt);
-
-                passwordSalt = Convert.ToBase64String(salt);
-                passwordHash = MakeHash(value, salt);
-            }
-        }
-
-        public bool MatchesPassword(string input)
-        {
-            if (string.IsNullOrEmpty(passwordSalt) ||
-                string.IsNullOrEmpty(passwordHash))
-                return false;
-
-            byte[] salt = Convert.FromBase64String(passwordSalt);
-            return MakeHash(input, salt) == passwordHash;
-        }
-
-        static string MakeHash(string input, byte[] salt)
-        {
-            using (var key = new Rfc2898DeriveBytes(
-                input, salt, 100000, HashAlgorithmName.SHA256))
-            {
-                return Convert.ToBase64String(key.GetBytes(32));
-            }
-        }
-    }
-
-    [Serializable]
-    class RoomSaveData
-    {
-        public List<Room> rooms;
-    }
-
-    readonly List<Room> rooms = new List<Room>();
+    // Firestore만 방 목록의 원본으로 사용합니다.
+    readonly List<RoomRecord> rooms = new List<RoomRecord>();
     readonly List<GameObject> visibleCards = new List<GameObject>();
-
     string filter = "전체";
     string confirmedMap = "카페";
     string pendingMap = "카페";
-    Room passwordTarget;
+    bool creatingRoom;
+    bool selectingRoom;
+    bool loadingRooms;
+    bool serverReady;
+    string listError = "";
 
-    string RoomSavePath =>
-        Path.Combine(Application.persistentDataPath, "study_rooms.json");
-
-    bool roomLoadFailed;
-
-    bool SaveRooms()
+    static string CategoryLabel(string id)
     {
-        try
+        switch (id)
         {
-            var data = new RoomSaveData { rooms = rooms };
-            string json = JsonUtility.ToJson(data, true);
-            File.WriteAllText(RoomSavePath, json);
-            return true;
-        }
-        catch (Exception e)
-        {
-            Debug.LogError($"방 목록 저장 실패: {e.Message}");
-            return false;
+            case "coding": return Coding;
+            case "language": return Language;
+            case "certificate": return Certificate;
+            default: return id;
         }
     }
 
-    void LoadRooms()
+    static string MapLabel(string id)
     {
-        rooms.Clear();
-        roomLoadFailed = false;
-
-        if (!File.Exists(RoomSavePath))
+        switch (id)
         {
-            AddExampleRooms();
-            return;
-        }
-
-        try
-        {
-            string json = File.ReadAllText(RoomSavePath);
-            var data = JsonUtility.FromJson<RoomSaveData>(json);
-
-            if (data == null || data.rooms == null)
-                throw new InvalidDataException("방 목록 형식이 올바르지 않습니다.");
-
-            rooms.AddRange(data.rooms);
-        }
-        catch (Exception e)
-        {
-            roomLoadFailed = true;
-            Debug.LogError($"방 목록 불러오기 실패: {RoomSavePath}\n{e.Message}");
+            case "cafe": return "카페";
+            case "library": return "도서관";
+            case "school": return "학교";
+            default: return id;
         }
     }
 
-    void AddExampleRooms()
+    static string MapId(string label)
     {
-        rooms.Add(new Room
+        switch (label)
         {
-            name = "코딩 집중방",
-            category = "코딩",
-            map = "카페",
-            current = 3,
-            capacity = 6,
-            textChat = true,
-            voiceChat = false
-        });
+            case "카페": return "cafe";
+            case "도서관": return "library";
+            case "학교": return "school";
+            default: throw new ArgumentException("맵을 확인해 주세요.");
+        }
+    }
 
-        rooms.Add(new Room
+    void UpdateControls()
+    {
+        bool busy = creatingRoom || enteringRoom || selectingRoom;
+        openCreateButton.interactable = serverReady && !busy && !loadingRooms;
+        submitRoomButton.interactable = serverReady && !busy;
+        confirmMapButton.interactable = !busy;
+        mapBackButton.interactable = !busy;
+        createBackButton.interactable = !busy;
+        foreach (var card in visibleCards)
         {
-            name = "조용한 도서관",
-            category = "자격증",
-            map = "도서관",
-            current = 5,
-            capacity = 8,
-            textChat = true,
-            voiceChat = false
-        });
+            if (card != null)
+                card.GetComponent<Button>().interactable = serverReady && !busy && !loadingRooms;
+        }
+    }
 
-        rooms.Add(new Room
+    // 새로고침 버튼이 필요하면 이 public 함수를 OnClick에 연결합니다.
+    public async void ReloadRooms()
+    {
+        if (loadingRooms || this == null) return;
+        loadingRooms = true;
+        serverReady = false;
+        listError = "";
+        UpdateControls();
+        RefreshList();
+        try
         {
-            name = "우리끼리 스터디",
-            category = "어학",
-            map = "학교",
-            current = 1,
-            capacity = 4,
-            isPrivate = true,
-            password = "1234",
-            textChat = true,
-            voiceChat = true
-        });
+            await FirebaseManager.InitializeAsync();
+            if (this == null) return;
+            string uid = RoomFirestoreService.RequireUser();
+            QuerySnapshot snapshot = await RoomFirestoreService.ActivePublicRooms()
+                .GetSnapshotAsync(Source.Server);
+            if (this == null) return;
+            RoomFirestoreService.RequireUser(uid);
+            var loaded = new List<RoomRecord>();
+            foreach (DocumentSnapshot doc in snapshot.Documents)
+            {
+                if (doc.Metadata.HasPendingWrites) continue;
+                try { loaded.Add(RoomRecord.FromSnapshot(doc)); }
+                catch (Exception e) { Debug.LogWarning("[Firestore] 잘못된 방 데이터: " + doc.Id + " / " + e.Message); }
+            }
+            loaded.Sort((a, b) => b.CreatedAtUtc.CompareTo(a.CreatedAtUtc));
+            rooms.Clear();
+            rooms.AddRange(loaded);
+            serverReady = true;
+            Debug.Log("[Firestore] 방 목록 조회 완료: " + rooms.Count + "개");
+        }
+        catch (Exception e)
+        {
+            if (this == null) return;
+            rooms.Clear();
+            listError = "방 목록 조회 실패: " + e.Message;
+            Debug.LogError("[Firestore] " + e);
+        }
+        finally
+        {
+            loadingRooms = false;
+            if (this != null)
+            {
+                RefreshList();
+                UpdateControls();
+            }
+        }
     }
 
     void Start()
@@ -293,7 +246,14 @@ public class RoomUIController : MonoBehaviour
 
         categoryDropdown.ClearOptions();
         categoryDropdown.AddOptions(new List<string> { Coding, Language, Certificate });
-        privateToggle.group = null;
+        if (privateToggle != null)
+        {
+            privateToggle.group = null;
+            privateToggle.SetIsOnWithoutNotify(false);
+            privateToggle.interactable = false;
+            privateToggle.gameObject.SetActive(false);
+        }
+        UpdatePasswordField(false);
 
         openCreateButton.onClick.AddListener(OpenCreate);
         searchInput.onValueChanged.AddListener(_ => RefreshList());
@@ -303,7 +263,6 @@ public class RoomUIController : MonoBehaviour
         certificateButton.onClick.AddListener(() => SetFilter(Certificate));
 
         createBackButton.onClick.AddListener(() => Show(roomListPanel));
-        privateToggle.onValueChanged.AddListener(UpdatePasswordField);
         openMapButton.onClick.AddListener(OpenMaps);
         submitRoomButton.onClick.AddListener(CreateRoom);
 
@@ -314,14 +273,10 @@ public class RoomUIController : MonoBehaviour
         confirmMapButton.onClick.AddListener(ConfirmMap);
 
         roomCardTemplate.gameObject.SetActive(false);
-        joinPasswordInput.gameObject.SetActive(false);
+        if (joinPasswordInput != null) joinPasswordInput.gameObject.SetActive(false);
         listStatusText.text = "";
 
-        LoadRooms();
-        if (roomLoadFailed) openCreateButton.interactable = false;
-
         Show(roomListPanel);
-        RefreshList();
     }
 
     private void EnsureNetworkManager()
@@ -407,47 +362,73 @@ public class RoomUIController : MonoBehaviour
         }
     }
 
-    private void EnsureLocalPlayerSpawnedAfterSceneLoad(string sceneName)
+    // Await Netcode's scene completion, then ensure exactly one local PlayerObject.
+    private static async Task LoadMapAndEnsurePlayerAsync(
+        NetworkManager nm, string sceneName, NetworkObject prefabToSpawn)
     {
-        NetworkObject prefabToSpawn = playerPrefab;
-        if (prefabToSpawn == null) return;
+        var netScenes = nm.SceneManager;
+        if (netScenes == null)
+            throw new InvalidOperationException("Enable Scene Management를 확인해 주세요.");
 
-        void OnLoadEventCompleted(
-            string loadedSceneName,
-            LoadSceneMode mode,
-            List<ulong> clientsCompleted,
-            List<ulong> clientsTimedOut)
+        var completion = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnLoadCompleted(string loadedScene, LoadSceneMode mode,
+            List<ulong> completed, List<ulong> timedOut)
         {
-            if (loadedSceneName != sceneName) return;
-
-            var nm = NetworkManager.Singleton;
-            if (nm != null && nm.SceneManager != null)
-            {
-                nm.SceneManager.OnLoadEventCompleted -= OnLoadEventCompleted;
-            }
-
-            if (nm == null || !nm.IsListening || !nm.IsServer) return;
-
-            var localClient = nm.LocalClient;
-            if (localClient != null && localClient.PlayerObject != null && localClient.PlayerObject.IsSpawned)
-                return;
-
-            NetworkObject spawnedPlayer = Instantiate(prefabToSpawn);
-            spawnedPlayer.SpawnAsPlayerObject(nm.LocalClientId, destroyWithScene: true);
+            if (loadedScene != sceneName) return;
+            completion.TrySetResult(!timedOut.Contains(nm.LocalClientId));
         }
 
-        var netManager = NetworkManager.Singleton;
-        if (netManager != null && netManager.SceneManager != null && netManager.IsServer)
+        netScenes.OnLoadEventCompleted += OnLoadCompleted;
+        try
         {
-            netManager.SceneManager.OnLoadEventCompleted -= OnLoadEventCompleted;
-            netManager.SceneManager.OnLoadEventCompleted += OnLoadEventCompleted;
+            var status = netScenes.LoadScene(sceneName, LoadSceneMode.Single);
+            if (status != SceneEventProgressStatus.Started)
+                throw new InvalidOperationException("Netcode 맵 로드 실패: " + status);
+
+            var finished = await Task.WhenAny(completion.Task, Task.Delay(60000));
+            if (finished != completion.Task || !await completion.Task)
+                throw new InvalidOperationException("맵 로딩 완료를 확인하지 못했습니다.");
+
+            // Scene event processing must finish before manual spawning.
+            await Task.Yield();
+            if (nm == null || !nm.IsHost || !nm.IsListening)
+                throw new InvalidOperationException("Host 연결이 종료되었습니다.");
+
+            if (SceneManager.GetActiveScene().name != sceneName)
+                throw new InvalidOperationException("선택한 맵 씬이 활성화되지 않았습니다.");
+
+            var local = nm.LocalClient;
+            if (local == null)
+                throw new InvalidOperationException("로컬 네트워크 Client가 없습니다.");
+
+            if (local.PlayerObject == null || !local.PlayerObject.IsSpawned)
+            {
+                NetworkObject player = Instantiate(prefabToSpawn);
+                player.SpawnAsPlayerObject(nm.LocalClientId, destroyWithScene: true);
+            }
+
+            if (local.PlayerObject == null || !local.PlayerObject.IsSpawned)
+                throw new InvalidOperationException("Player 스폰을 확인하지 못했습니다.");
+
+            Debug.Log("[STEP 6-3] Player 스폰 확인: " + local.PlayerObject.name);
+        }
+        finally
+        {
+            netScenes.OnLoadEventCompleted -= OnLoadCompleted;
         }
     }
 
     public void OpenRoomList()
     {
-        if (roomListPanel == null) return;
-        enteringRoom = false;
+        if (StudyRoomHostTestSession.HasMembership)
+        {
+            _ = StudyRoomHostTestSession.LeaveAndLoadAsync("RoomManagementTest");
+            return;
+        }
+        if (roomListPanel == null || enteringRoom || creatingRoom || selectingRoom) return;
+        RoomSelectionContext.Clear();
         filter = "전체";
         ActiveRoomContext.Clear();
 
@@ -466,35 +447,40 @@ public class RoomUIController : MonoBehaviour
         roomListPanel.SetActive(panel == roomListPanel);
         createRoomPanel.SetActive(panel == createRoomPanel);
         mapSelectPanel.SetActive(panel == mapSelectPanel);
-        avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
+        if (avatarSelectPanel != null)
+            avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
 
         if (panel == roomListPanel && Application.isPlaying)
-        {
-            RefreshList();
-        }
+            ReloadRooms();
     }
 
     void OpenCreate()
     {
+        if (!serverReady || enteringRoom || creatingRoom || selectingRoom) return;
         Show(createRoomPanel);
         roomNameInput.text = "";
-        createPasswordInput.text = "";
-        privateToggle.SetIsOnWithoutNotify(false);
+        if (createPasswordInput != null) createPasswordInput.text = "";
+        if (privateToggle != null) privateToggle.SetIsOnWithoutNotify(false);
         categoryDropdown.value = 0;
-        maxPeopleDropdown.value = 2;
+        maxPeopleDropdown.ClearOptions();
+        maxPeopleDropdown.AddOptions(new List<string> { "2명", "4명", "6명", "8명" });
+        maxPeopleDropdown.value = 1;
         textChatToggle.isOn = true;
         voiceChatToggle.isOn = false;
         confirmedMap = "카페";
         UpdateMapLabel();
-        UpdatePasswordField(privateToggle.isOn);
+        UpdatePasswordField(false);
         createStatusText.text = "";
     }
 
     void UpdatePasswordField(bool isPrivate)
     {
-        passwordLabel.SetActive(isPrivate);
-        createPasswordInput.gameObject.SetActive(isPrivate);
-        if (!isPrivate) createPasswordInput.text = "";
+        if (passwordLabel != null) passwordLabel.SetActive(false);
+        if (createPasswordInput != null)
+        {
+            createPasswordInput.text = "";
+            createPasswordInput.gameObject.SetActive(false);
+        }
     }
 
     void OpenMaps()
@@ -526,6 +512,7 @@ public class RoomUIController : MonoBehaviour
 
     void ConfirmMap()
     {
+        if (creatingRoom || enteringRoom || selectingRoom) return;
         confirmedMap = pendingMap;
         UpdateMapLabel();
         if (creatingRoomAfterMap)
@@ -541,84 +528,68 @@ public class RoomUIController : MonoBehaviour
 
     void CreateRoom()
     {
+        if (!serverReady || creatingRoom || enteringRoom || selectingRoom) return;
         string name = roomNameInput.text.Trim();
-        if (name.Length == 0)
+        if (name.Length == 0 || name.Length > 60)
         {
-            createStatusText.text = "방 이름을 입력해 주세요.";
+            createStatusText.text = "방 이름은 1~60자로 입력해 주세요.";
             roomNameInput.ActivateInputField();
             return;
         }
-
-        if (privateToggle.isOn &&
-            string.IsNullOrWhiteSpace(createPasswordInput.text))
-        {
-            createStatusText.text = "비공개 방의 비밀번호를 입력해 주세요.";
-            createPasswordInput.ActivateInputField();
-            return;
-        }
-
         creatingRoomAfterMap = true;
         Show(mapSelectPanel);
         SelectMap(confirmedMap);
     }
 
-    void FinishCreateRoom()
+    async void FinishCreateRoom()
     {
+        if (!serverReady || creatingRoom || enteringRoom || selectingRoom) return;
+        creatingRoomAfterMap = false;
         string sceneName = GetMapSceneName(confirmedMap);
         if (!CanEnterMap(confirmedMap, sceneName, createStatusText))
         {
             Show(createRoomPanel);
             return;
         }
-
-        string name = roomNameInput.text.Trim();
-        int[] capacities = { 2, 4, 6, 8 };
-        int selectedIndex = maxPeopleDropdown.value;
-        int capacity = capacities[selectedIndex];
-        string category = categoryDropdown.options[categoryDropdown.value].text;
-        bool isPrivate = privateToggle.isOn;
-        bool textChat = textChatToggle.isOn;
-        bool voiceChat = voiceChatToggle.isOn;
-
-        rooms.Insert(0, new Room
+        creatingRoom = true;
+        UpdateControls();
+        string createdId = null;
+        try
         {
-            name = name,
-            category = category,
-            map = confirmedMap,
-            current = 1,
-            capacity = capacity,
-            isPrivate = isPrivate,
-            password = isPrivate ? createPasswordInput.text : "",
-            textChat = textChat,
-            voiceChat = voiceChat
-        });
-
-        if (!SaveRooms())
-        {
-            rooms.RemoveAt(0);
-            createStatusText.text = "방을 저장하지 못했어요. 다시 시도해 주세요.";
-            Show(createRoomPanel);
-            return;
+            string uid = RoomFirestoreService.RequireUser();
+            string[] categories = { "coding", "language", "certificate" };
+            int[] capacities = { 2, 4, 6, 8 };
+            createdId = await RoomFirestoreService.CreateAsync(uid,
+                roomNameInput.text, categories[categoryDropdown.value],
+                MapId(confirmedMap), capacities[maxPeopleDropdown.value],
+                textChatToggle.isOn, voiceChatToggle.isOn);
+            if (this == null) return;
+            RoomRecord room = await RoomFirestoreService.GetActiveAsync(uid, createdId);
+            if (this == null) return;
+            filter = "전체";
+            searchInput.SetTextWithoutNotify("");
+            ShowAvatar(room, uid);
         }
-
-        filter = "전체";
-        searchInput.SetTextWithoutNotify("");
-        ClearPasswordTarget();
-        RefreshList();
-        listStatusText.text = $"'{name}' 방을 만들었어요.";
-
-        ActiveRoomContext.SetRoom(
-            name,
-            category,
-            confirmedMap,
-            1,
-            capacity,
-            isPrivate,
-            textChat,
-            voiceChat);
-
-        RoomHeadcountDisplay.SetRoomInfo(name, 1, capacity);
-        ShowAvatar(sceneName);
+        catch (Exception e)
+        {
+            if (this == null) return;
+            Debug.LogError("[Firestore] 방 생성/조회 실패: " + e);
+            if (createdId != null)
+            {
+                Show(roomListPanel);
+                Debug.LogWarning("방 생성은 완료되었습니다. 목록에서 다시 선택하세요: " + createdId);
+            }
+            else
+            {
+                Show(createRoomPanel);
+                createStatusText.text = "방 생성 실패: " + e.Message;
+            }
+        }
+        finally
+        {
+            creatingRoom = false;
+            if (this != null) UpdateControls();
+        }
     }
 
     void SetFilter(string value)
@@ -629,119 +600,83 @@ public class RoomUIController : MonoBehaviour
 
     void RefreshList()
     {
-        ClearPasswordTarget();
-        listStatusText.text = "";
-
         foreach (var card in visibleCards)
         {
+            if (card == null) continue;
             card.SetActive(false);
             Destroy(card);
         }
         visibleCards.Clear();
-
-        if (Application.isPlaying)
+        if (loadingRooms)
         {
-            LoadRooms();
-        }
-
-        if (roomLoadFailed)
-        {
-            listStatusText.text = "방 목록을 불러오지 못했어요. Console을 확인해 주세요.";
+            listStatusText.text = "방 목록 불러오는 중...";
             return;
         }
-
-        string keyword = searchInput.text.Trim();
-
-        foreach (Room room in rooms)
+        if (!serverReady)
         {
-            string category = NormalizeCategory(room.category);
+            listStatusText.text = listError;
+            return;
+        }
+        listStatusText.text = "";
+        string keyword = searchInput.text.Trim();
+        foreach (RoomRecord room in rooms)
+        {
+            string category = CategoryLabel(room.CategoryId);
+            string map = MapLabel(room.MapId);
             if (filter != "전체" && category != filter) continue;
-            if (room.name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0)
-                continue;
-
+            if (room.Title.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0) continue;
             Button card = Instantiate(roomCardTemplate, roomContent);
-            card.name = "RoomCard_" + room.name;
-
+            card.name = "RoomCard_" + room.Id;
             foreach (var label in card.GetComponentsInChildren<TMP_Text>(true))
             {
-                if (label.name == "RoomTitle") label.text = room.name;
+                if (label.name == "RoomTitle") label.text = room.Title;
                 if (label.name == "RoomInfo")
-                    label.text = $"{category} · {room.current}/{room.capacity}명"
-                        + (room.isPrivate ? " · 비공개" : " · 공개");
+                    label.text = $"{category} · {map} · {room.CurrentMembers}/{room.MaxMembers}명 · 공개";
             }
-
-            Sprite photo = room.map == "학교" ? schoolImage
-                         : room.map == "도서관" ? libraryImage : cafeImage;
+            Sprite photo = room.MapId == "school" ? schoolImage
+                         : room.MapId == "library" ? libraryImage : cafeImage;
             if (photo != null)
-            {
                 foreach (var img in card.GetComponentsInChildren<Image>(true))
                     if (img.name == "Thumbnail") img.sprite = photo;
-            }
-
             card.onClick.AddListener(() => SelectRoom(room));
+            card.interactable = !enteringRoom && !creatingRoom && !selectingRoom;
             card.gameObject.SetActive(true);
             visibleCards.Add(card.gameObject);
         }
-
         if (visibleCards.Count == 0)
             listStatusText.text = "조건에 맞는 스터디룸이 없어요.";
     }
 
-    void ClearPasswordTarget()
+    async void SelectRoom(RoomRecord selectedRoom)
     {
-        passwordTarget = null;
-        joinPasswordInput.SetTextWithoutNotify("");
-        joinPasswordInput.gameObject.SetActive(false);
-    }
-
-    void SelectRoom(Room room)
-    {
-        if (enteringRoom) return;
-
-        if (room.current >= room.capacity)
+        if (!serverReady || enteringRoom || creatingRoom || selectingRoom || loadingRooms) return;
+        selectingRoom = true;
+        UpdateControls();
+        try
         {
-            ClearPasswordTarget();
-            listStatusText.text = "이미 인원이 가득 찬 방이에요.";
-            return;
+            string uid = RoomFirestoreService.RequireUser();
+            RoomRecord room = await RoomFirestoreService.GetActiveAsync(uid, selectedRoom.Id);
+            if (this == null) return;
+            if (room.IsFull && !room.MemberUids.Contains(uid))
+            {
+                listStatusText.text = "이미 인원이 가득 찬 방이에요.";
+                return;
+            }
+            string map = MapLabel(room.MapId);
+            if (!CanEnterMap(map, GetMapSceneName(map), listStatusText)) return;
+            ShowAvatar(room, uid);
         }
-
-        if (room.isPrivate && passwordTarget != room)
+        catch (Exception e)
         {
-            passwordTarget = room;
-            joinPasswordInput.SetTextWithoutNotify("");
-            joinPasswordInput.gameObject.SetActive(true);
-            joinPasswordInput.ActivateInputField();
-            listStatusText.text = "비밀번호를 입력한 뒤 같은 방을 다시 눌러 주세요.";
-            return;
+            if (this == null) return;
+            listStatusText.text = "방 선택 실패: " + e.Message;
+            Debug.LogError("[Firestore] " + e);
         }
-
-        if (room.isPrivate && !room.MatchesPassword(joinPasswordInput.text))
+        finally
         {
-            listStatusText.text = "비밀번호가 일치하지 않아요.";
-            joinPasswordInput.ActivateInputField();
-            return;
+            selectingRoom = false;
+            if (this != null) UpdateControls();
         }
-
-        ClearPasswordTarget();
-
-        string sceneName = GetMapSceneName(room.map);
-        if (!CanEnterMap(room.map, sceneName, listStatusText)) return;
-
-        int enteredCount = Mathf.Min(room.current + 1, room.capacity);
-        string normalizedCategory = NormalizeCategory(room.category);
-
-        ActiveRoomContext.SetRoom(
-            room.name,
-            normalizedCategory,
-            room.map,
-            enteredCount,
-            room.capacity,
-            room.isPrivate,
-            room.textChat,
-            room.voiceChat);
-
-        RoomHeadcountDisplay.SetRoomInfo(room.name, enteredCount, room.capacity);
-        ShowAvatar(sceneName);
     }
 
     string GetMapSceneName(string map)
@@ -764,60 +699,363 @@ public class RoomUIController : MonoBehaviour
         return false;
     }
 
-    void ShowAvatar(string sceneName)
+    void ShowAvatar(RoomRecord room, string uid)
     {
+        if (avatarSelectPanel == null)
+            throw new InvalidOperationException("아바타 선택 프리팹이 연결되지 않았습니다.");
+        RoomSelectionContext.Select(room, uid);
         avatarSelectPanel.Configure(
+            () => EnterRoomAsync(room.Id, uid),
             () =>
             {
-                if (enteringRoom) return;
-
-                if (!Application.CanStreamedLevelBeLoaded(sceneName))
-                {
-                    Debug.LogError($"RoomUIController: 맵 씬을 열 수 없습니다: {sceneName}");
-                    Show(roomListPanel);
-                    listStatusText.text = "맵 씬을 열 수 없습니다. Scene List를 확인해 주세요.";
-                    return;
-                }
-
-                enteringRoom = true;
-                EnsureNetworkManager();
-
-                var nm = NetworkManager.Singleton;
-                if (nm != null && !nm.IsListening)
-                {
-                    bool startedAsHost = nm.StartHost();
-                    if (!startedAsHost)
-                    {
-                        Debug.LogWarning("RoomUIController: 7777 포트 점유 또는 호스트 시작 실패 -> StartClient로 접속을 시도합니다.");
-                        nm.StartClient();
-                    }
-                }
-
-                if (nm != null &&
-                    nm.IsListening &&
-                    nm.IsServer)
-                {
-                    EnsureChatRelaySpawned();
-                }
-
-                if (nm != null &&
-                    nm.IsListening &&
-                    nm.IsServer &&
-                    nm.SceneManager != null)
-                {
-                    EnsureLocalPlayerSpawnedAfterSceneLoad(sceneName);
-                    var status = nm.SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
-                    if (status != SceneEventProgressStatus.Started)
-                    {
-                        SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
-                    }
-                }
-                else
-                {
-                    SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
-                }
-            },
-            () => Show(roomListPanel));
+                RoomSelectionContext.Clear();
+                Show(roomListPanel);
+            });
+        avatarSelectPanel.transform.SetAsLastSibling();
         Show(avatarSelectPanel.gameObject);
+    }
+
+    // Client는 서버가 로드한 씬과 Player가 동기화될 때까지 기다립니다.
+    private static async Task WaitForClientAsync(NetworkManager nm, string sceneName)
+    {
+        float deadline = Time.realtimeSinceStartup + 120f;
+        while (true)
+        {
+            if (nm == null || !nm.IsListening || nm.ShutdownInProgress)
+                throw new InvalidOperationException("Host와 연결되지 않았거나 연결이 종료됐어요.");
+            if (nm.IsConnectedClient && SceneManager.GetActiveScene().name == sceneName &&
+                nm.LocalClient != null && nm.LocalClient.PlayerObject != null &&
+                nm.LocalClient.PlayerObject.IsSpawned)
+                return;
+            if (Time.realtimeSinceStartup >= deadline)
+                throw new TimeoutException("Client 접속 또는 맵 동기화 시간이 초과됐어요.");
+            await Task.Yield();
+        }
+    }
+
+    // STEP 6-3: Firestore roomId마다 독립된 Relay allocation을 연결합니다.
+    async void EnterRoomAsync(string roomId, string uid)
+    {
+        if (enteringRoom || StudyRoomHostTestSession.IsBusy) return;
+        enteringRoom = true;
+        StudyRoomHostTestSession.IsBusy = true;
+        UpdateControls();
+        string lobbyScene = SceneManager.GetActiveScene().name;
+        bool joined = false;
+        bool startAttempted = false;
+        bool completed = false;
+        NetworkManager nm = null;
+        string error = "";
+        try
+        {
+            RoomFirestoreService.RequireUser(uid);
+            if (StudyRoomHostTestSession.HasMembership)
+                throw new InvalidOperationException("이전 방 참여 정보부터 정리해 주세요.");
+
+            RoomRecord room = await RoomFirestoreService.GetActiveAsync(uid, roomId);
+            if (this == null) return;
+            bool isHost = room.OwnerUid == uid;
+            if (isHost && room.MemberUids.Exists(x => x != uid))
+                throw new InvalidOperationException("이전 세션의 참여자가 남아 있어요. 빈 방에서 Host를 시작해 주세요.");
+            if (room.IsFull && !room.MemberUids.Contains(uid))
+                throw new InvalidOperationException("방이 가득 찼어요.");
+
+            string sceneName = GetMapSceneName(MapLabel(room.MapId));
+            if (!Application.CanStreamedLevelBeLoaded(sceneName))
+                throw new InvalidOperationException("Scene List에서 맵 이름을 확인해 주세요: " + sceneName);
+            NetworkObject prefabToSpawn = playerPrefab;
+            if (prefabToSpawn == null)
+                throw new InvalidOperationException("Player Prefab 연결 누락");
+            if (NetworkManager.Singleton != null &&
+                (NetworkManager.Singleton.IsListening || NetworkManager.Singleton.ShutdownInProgress))
+                throw new InvalidOperationException("기존 네트워크가 실행 중입니다. 자동 Host 시작 컴포넌트를 확인해 주세요.");
+
+            int avatarIndex = PlayerPrefs.GetInt(AvatarSelectManager.AVATAR_KEY, -1);
+            if (avatarIndex < 0 || avatarIndex >= 4)
+                throw new InvalidOperationException("아바타 선택 정보가 올바르지 않습니다.");
+
+            await RoomFirestoreService.JoinRoomAsync(uid, roomId, avatarIndex);
+            joined = true;
+            StudyRoomHostTestSession.Track(uid, roomId);
+            RoomRecord after = await RoomFirestoreService.GetActiveAsync(uid, roomId);
+            if (this == null) throw new InvalidOperationException("방 목록 씬이 변경되었습니다.");
+            if (!after.MemberUids.Contains(uid))
+                throw new InvalidOperationException("참여 정보가 변경되었어요.");
+
+            RoomSelectionContext.Select(after, uid);
+            ActiveRoomContext.SetRoom(after.Title, CategoryLabel(after.CategoryId),
+                MapLabel(after.MapId), after.CurrentMembers, after.MaxMembers,
+                after.IsPrivate, after.TextChat, after.VoiceChat);
+            RoomHeadcountDisplay.SetRoomInfo(after.Title, after.CurrentMembers, after.MaxMembers);
+            Debug.Log($"[STEP 6-3] DB 입장 확인: {after.CurrentMembers}/{after.MaxMembers}명, avatar_{avatarIndex}");
+
+            EnsureNetworkManager();
+            nm = NetworkManager.Singleton;
+            if (nm == null || nm.IsListening || nm.ShutdownInProgress)
+                throw new InvalidOperationException("NetworkManager 준비 실패 또는 기존 세션 실행 중");
+            if (!nm.NetworkConfig.EnableSceneManagement)
+                throw new InvalidOperationException("Enable Scene Management를 켜 주세요.");
+            if (nm.NetworkConfig.PlayerPrefab != prefabToSpawn.gameObject)
+                throw new InvalidOperationException("Default Player Prefab을 동일한 Player로 설정해 주세요.");
+            var transport = nm.NetworkConfig.NetworkTransport as UnityTransport;
+            if (transport == null)
+                throw new InvalidOperationException("Unity Transport 연결을 확인해 주세요.");
+
+            if (isHost)
+            {
+                string joinCode = await RoomRelayService.PrepareHostAsync(uid, after.MaxMembers, transport);
+                if (this == null) throw new InvalidOperationException("방 목록 씬이 변경되었습니다.");
+                StudyRoomHostTestSession.RestoreHiddenObjects();
+                startAttempted = true;
+                if (!nm.StartHost()) throw new InvalidOperationException("Relay Host 시작 실패");
+                nm.SceneManager.SetClientSynchronizationMode(LoadSceneMode.Single);
+                Debug.Log("[STEP 6-3] Relay Host 시작 성공");
+                EnsureChatRelaySpawned();
+                await LoadMapAndEnsurePlayerAsync(nm, sceneName, prefabToSpawn);
+                RoomFirestoreService.RequireUser(uid);
+                // 맵이 준비되기 전에는 Relay 접속 코드를 게시하지 않습니다.
+                string sessionId = Guid.NewGuid().ToString("N");
+                StudyRoomHostTestSession.SetHostSession(sessionId);
+                await RoomRelayService.PublishAsync(uid, roomId, joinCode, sessionId);
+                if (nm == null || !nm.IsListening || nm.ShutdownInProgress)
+                    throw new InvalidOperationException("Host 연결이 종료됐어요.");
+                Debug.Log("[STEP 6-3] 방 연결 정보 게시 완료");
+            }
+            else
+            {
+                await RoomRelayService.PrepareClientAsync(uid, roomId, after.OwnerUid, transport);
+                if (this == null) throw new InvalidOperationException("방 목록 씬이 변경되었습니다.");
+                StudyRoomHostTestSession.RestoreHiddenObjects();
+                startAttempted = true;
+                if (!nm.StartClient()) throw new InvalidOperationException("Relay Client 시작 실패");
+                Debug.Log("[STEP 6-3] Relay Client 연결 요청");
+                // Client가 별도로 LoadScene/Spawn을 호출하지 않습니다.
+                await WaitForClientAsync(nm, sceneName);
+                Debug.Log("[STEP 6-3] Client 맵 및 Player 동기화 완료");
+            }
+            RoomFirestoreService.RequireUser(uid);
+            StudyRoomHostTestSession.WatchConnection(nm, lobbyScene);
+            StudyRoomHostTestSession.WatchMemberCount(roomId);
+            completed = true;
+            Debug.Log("[STEP 6-3] 맵 입장 성공: " + sceneName + " / roomId=" + roomId);
+        }
+        catch (Exception e)
+        {
+            error = "방 입장 실패: " + e.Message;
+            Debug.LogError("[STEP 6-3] " + e);
+        }
+        finally
+        {
+            if (!completed)
+            {
+                StudyRoomHostTestSession.StopWatching();
+                if (startAttempted && nm != null)
+                {
+                    try { await StudyRoomHostTestSession.StopNetworkAsync(nm); }
+                    catch (Exception e) { Debug.LogError("[STEP 6-3] 네트워크 정리 실패: " + e); }
+                }
+                if (startAttempted)
+                    StudyRoomHostTestSession.HideRoomUI();
+                if (joined)
+                {
+                    try
+                    {
+                        await StudyRoomHostTestSession.RemoveHostSessionAsync();
+                        await RoomFirestoreService.LeaveRoomAsync(uid, roomId);
+                        StudyRoomHostTestSession.ClearMembership();
+                        Debug.Log("[STEP 6-3] 실패 후 DB 참여 정보 정리 완료");
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogError("[STEP 6-3] DB 정리 실패: " + e);
+                        error += " / DB 참여 정보 확인 필요";
+                    }
+                }
+                ActiveRoomContext.Clear();
+                RoomSelectionContext.Clear();
+            }
+            enteringRoom = false;
+            StudyRoomHostTestSession.IsBusy = false;
+            if (!completed && Application.isPlaying)
+            {
+                if (this != null && SceneManager.GetActiveScene().name == lobbyScene)
+                {
+                    Show(roomListPanel);
+                    UpdateControls();
+                    listStatusText.text = error;
+                }
+                else if (Application.CanStreamedLevelBeLoaded(lobbyScene))
+                {
+                    SceneManager.LoadSceneAsync(lobbyScene, LoadSceneMode.Single);
+                }
+            }
+        }
+    }
+}
+
+// 기존 RoomOptionButtonHandler에서 참조하는 클래스명 유지.
+public static class StudyRoomHostTestSession
+{
+    private static string uid;
+    private static string roomId;
+    private static string hostSessionId;
+    private static NetworkManager watchedManager;
+    private static ulong localClientId;
+    private static string lobbySceneName;
+    private static ListenerRegistration memberListener;
+    private static readonly List<GameObject> hiddenObjects = new List<GameObject>();
+    public static bool IsBusy { get; set; }
+    public static bool HasMembership => !string.IsNullOrEmpty(roomId);
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void Reset()
+    {
+        StopWatching();
+        ClearMembership();
+        IsBusy = false;
+        hiddenObjects.Clear();
+    }
+
+    public static void Track(string userId, string id)
+    {
+        uid = userId;
+        roomId = id;
+        hostSessionId = null;
+    }
+
+    public static bool Matches(string userId, string id) => uid == userId && roomId == id;
+    public static void SetHostSession(string id) => hostSessionId = id;
+
+    public static async Task RemoveHostSessionAsync()
+    {
+        if (string.IsNullOrEmpty(hostSessionId)) return;
+        await RoomRelayService.RemoveSessionAsync(uid, roomId, hostSessionId);
+        hostSessionId = null;
+    }
+
+    public static void ClearMembership()
+    {
+        uid = null;
+        roomId = null;
+        hostSessionId = null;
+    }
+
+    public static void RestoreHiddenObjects()
+    {
+        hiddenObjects.RemoveAll(obj => obj == null);
+        foreach (var obj in hiddenObjects) obj.SetActive(true);
+    }
+
+    public static void HideRestoredObjects()
+    {
+        hiddenObjects.RemoveAll(obj => obj == null);
+        foreach (var obj in hiddenObjects) obj.SetActive(false);
+    }
+
+    public static void HideRoomUI(GameObject[] objectsToHide = null)
+    {
+        if (objectsToHide == null)
+        {
+            var handler = UnityEngine.Object.FindFirstObjectByType<RoomOptionButtonHandler>(FindObjectsInactive.Include);
+            if (handler != null) objectsToHide = handler.LobbyHiddenObjects;
+        }
+        if (objectsToHide == null) { HideRestoredObjects(); return; }
+        hiddenObjects.Clear();
+        foreach (var obj in objectsToHide)
+        {
+            if (obj == null || !obj.activeSelf) continue;
+            hiddenObjects.Add(obj);
+            obj.SetActive(false);
+        }
+    }
+
+    public static void WatchConnection(NetworkManager nm, string lobbyScene)
+    {
+        StopWatching();
+        watchedManager = nm;
+        localClientId = nm.LocalClientId;
+        lobbySceneName = lobbyScene;
+        nm.OnClientDisconnectCallback += OnDisconnected;
+    }
+
+    public static void WatchMemberCount(string id)
+    {
+        memberListener?.Stop();
+        memberListener = FirebaseManager.Firestore.Collection("rooms").Document(id)
+            .Listen(snapshot =>
+            {
+                if (!HasMembership || roomId != id || !snapshot.Exists ||
+                    snapshot.Metadata.HasPendingWrites) return;
+                try
+                {
+                    var room = RoomRecord.FromSnapshot(snapshot);
+                    RoomHeadcountDisplay.SetRoomInfo(room.Title, room.CurrentMembers, room.MaxMembers);
+                    if (ActiveRoomContext.CurrentRoom != null)
+                        ActiveRoomContext.CurrentRoom.currentCount = room.CurrentMembers;
+                }
+                catch (Exception e) { Debug.LogWarning("[STEP 6-3] 인원 UI 갱신 실패: " + e.Message); }
+            });
+    }
+
+    public static void StopWatching()
+    {
+        if (watchedManager != null)
+            watchedManager.OnClientDisconnectCallback -= OnDisconnected;
+        watchedManager = null;
+        memberListener?.Stop();
+        memberListener = null;
+    }
+
+    private static async void OnDisconnected(ulong clientId)
+    {
+        // Host에서 다른 Client가 나갔을 때는 Host를 종료하지 않습니다.
+        if (clientId != localClientId || IsBusy || !HasMembership || !Application.isPlaying) return;
+        Debug.LogWarning("[STEP 6-3] 내 네트워크 연결 종료. 방 참여 정보를 정리합니다.");
+        await Task.Yield();
+        if (!Application.isPlaying || IsBusy || !HasMembership) return;
+        await LeaveAndLoadAsync(lobbySceneName);
+    }
+
+    public static async Task StopNetworkAsync(NetworkManager nm)
+    {
+        if (nm == null) return;
+        if (nm.IsListening && !nm.ShutdownInProgress) nm.Shutdown();
+        float deadline = Time.realtimeSinceStartup + 10f;
+        while (nm != null && (nm.IsListening || nm.ShutdownInProgress))
+        {
+            if (Time.realtimeSinceStartup >= deadline)
+                throw new InvalidOperationException("NetworkManager 종료 확인 실패");
+            await Task.Yield();
+        }
+    }
+
+    public static async Task LeaveAndLoadAsync(string lobbyScene, GameObject[] objectsToHide = null)
+    {
+        if (IsBusy || !HasMembership) return;
+        if (!Application.CanStreamedLevelBeLoaded(lobbyScene))
+        {
+            Debug.LogError("[STEP 6-3] 방 목록 Scene List 확인: " + lobbyScene);
+            return;
+        }
+        IsBusy = true;
+        try
+        {
+            // Host만 자신이 게시한 연결 정보를 삭제. Client는 자신의 참여 정보만 삭제.
+            await RemoveHostSessionAsync();
+            await RoomFirestoreService.LeaveRoomAsync(uid, roomId);
+            StopWatching();
+            await StopNetworkAsync(NetworkManager.Singleton);
+            HideRoomUI(objectsToHide);
+            ClearMembership();
+            RoomSelectionContext.Clear();
+            ActiveRoomContext.Clear();
+            Debug.Log("[STEP 6-3] 정상 퇴장 및 DB 정리 완료");
+            SceneManager.LoadSceneAsync(lobbyScene, LoadSceneMode.Single);
+        }
+        catch (Exception e)
+        {
+            Debug.LogError("[STEP 6-3] 퇴장 실패: " + e);
+        }
+        finally { IsBusy = false; }
     }
 }

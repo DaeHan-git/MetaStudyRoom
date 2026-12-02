@@ -1616,6 +1616,37 @@ Transform:
   m_Children: []
   m_Father: {fileID: 2579119828819563185}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &3412906816484844063
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 8584004894919919008}
+  m_Layer: 0
+  m_Name: AvatarModels
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &8584004894919919008
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3412906816484844063}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 6338730952333063870}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &3547439396962615572
 GameObject:
   m_ObjectHideFlags: 0
@@ -1816,6 +1847,9 @@ GameObject:
   - component: {fileID: 7465385181925049472}
   - component: {fileID: 8037649521390611895}
   - component: {fileID: 2314133903066210532}
+  - component: {fileID: 8934302186784463162}
+  - component: {fileID: 2068062367595917960}
+  - component: {fileID: 4477287360613805927}
   m_Layer: 0
   m_Name: Player
   m_TagString: Player
@@ -1840,6 +1874,7 @@ Transform:
   - {fileID: 1426765257092830108}
   - {fileID: 859078034438094065}
   - {fileID: 6041144839166514209}
+  - {fileID: 8584004894919919008}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 179.42, z: 0}
 --- !u!95 &8029274594603248345
@@ -2071,7 +2106,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.Components.NetworkAnimator
   ShowTopMostFoldoutHeaderGroup: 1
   NetworkAnimatorExpanded: 0
-  AuthorityMode: 0
+  AuthorityMode: 1
   m_Animator: {fileID: 8029274594603248345}
   TransitionStateInfoList: []
   AnimatorParameterEntries:
@@ -2093,6 +2128,52 @@ MonoBehaviour:
       Synchronize: 1
       ParameterType: 4
   AnimatorParametersExpanded: 0
+--- !u!114 &8934302186784463162
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3929849506367076622}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f4fd670fdcf423b4199cbf5a9bb9591c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::PlayerAvatarLoader
+  catRenderer: {fileID: 9080946450525753919}
+  avatarMaterials:
+  - {fileID: 2100000, guid: 41b4531de298363479f0a35d26cce2df, type: 2}
+  - {fileID: 2100000, guid: e7495c76641c57a438b23cd7c2ec3e9d, type: 2}
+  - {fileID: 2100000, guid: 217f9b1d9e0aea3418c1705493cbe83c, type: 2}
+  - {fileID: 2100000, guid: 3b0e905371dc2b4409b4bf2fbeb56f14, type: 2}
+--- !u!114 &2068062367595917960
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3929849506367076622}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d349f82dd1e43424985e3eb6408de38f, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::NetworkAvatarSync
+  ShowTopMostFoldoutHeaderGroup: 1
+  avatarLoader: {fileID: 8934302186784463162}
+--- !u!114 &4477287360613805927
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3929849506367076622}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 98c50693ae07a204b95a52306c45fcf6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::NetworkNicknameSync
+  ShowTopMostFoldoutHeaderGroup: 1
+  nameTag: {fileID: 3166906959199707958}
 --- !u!1 &3979737227087233102
 GameObject:
   m_ObjectHideFlags: 0
@@ -2793,7 +2874,7 @@ SkinnedMeshRenderer:
   m_RenderingLayerMask: 4294967295
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: 41b4531de298363479f0a35d26cce2df, type: 2}
+  - {fileID: 2100000, guid: e7495c76641c57a438b23cd7c2ec3e9d, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0

@@ -1,67 +1,78 @@
+
 using UnityEngine;
 
 public class PlayerAvatarLoader : MonoBehaviour
 {
-    [Header("기존 고양이 외형만 연결 (Player 전체 X)")]
-    [SerializeField] private GameObject defaultCat;
+    [Header("기존 고양이 Renderer")]
+    [SerializeField]
+    private SkinnedMeshRenderer catRenderer;
 
-    [Header("아바타 선택 UI 순서와 동일하게 4개 연결")]
-    [SerializeField] private GameObject[] avatarModels = new GameObject[4];
+    [Header("아바타별 Material (UI 선택 순서)")]
+    [SerializeField]
+    private Material[] avatarMaterials = new Material[4];
 
-    // 기존 코드나 Inspector에서 호출하는 경우에도 사용할 수 있습니다.
+    private const string AVATAR_KEY = "SelectedAvatarIndex";
+
+    // 기존 코드와 호환하기 위한 함수
     public void ApplySelectedAvatar()
     {
-        TryApplySelectedAvatar(PlayerPrefs.GetInt("SelectedAvatarIndex", 0));
+        int selectedIndex =
+            PlayerPrefs.GetInt(AVATAR_KEY, 0);
+
+        TryApplySelectedAvatar(selectedIndex);
     }
 
+    // 선택한 번호에 맞는 Material 적용
     public bool TryApplySelectedAvatar(int selectedIndex)
     {
-        if (defaultCat == null || avatarModels == null ||
-            avatarModels.Length != 4 || selectedIndex < 0 ||
-            selectedIndex >= avatarModels.Length)
+        // Renderer 연결 확인
+        if (catRenderer == null)
         {
-            Debug.LogError("[Avatar] 기본 고양이와 아바타 4개를 연결해 주세요.", this);
+            Debug.LogError(
+                "[Avatar] Cat Renderer 연결 누락",
+                this);
+
             return false;
         }
 
-        // Player 자신이나 조상 오브젝트를 꺼 버리지 않도록 검사합니다.
-        if (transform == defaultCat.transform ||
-            transform.IsChildOf(defaultCat.transform) ||
-            !defaultCat.transform.IsChildOf(transform))
+        // Material 배열 확인
+        if (avatarMaterials == null ||
+            avatarMaterials.Length != 4)
         {
-            Debug.LogError("[Avatar] Default Cat은 Player 아래의 외형 오브젝트여야 합니다.", this);
+            Debug.LogError(
+                "[Avatar] Material 4개를 연결해 주세요.",
+                this);
+
             return false;
         }
 
-        for (int i = 0; i < avatarModels.Length; i++)
+        // 아바타 번호 확인
+        if (selectedIndex < 0 ||
+            selectedIndex >= avatarMaterials.Length)
         {
-            GameObject model = avatarModels[i];
-            if (model == null || model.transform == transform ||
-                !model.transform.IsChildOf(transform) ||
-                model == defaultCat || model.transform.IsChildOf(defaultCat.transform) ||
-                defaultCat.transform.IsChildOf(model.transform))
-            {
-                Debug.LogError($"[Avatar] Avatar Models Element {i} 연결을 확인해 주세요.", this);
-                return false;
-            }
+            Debug.LogError(
+                "[Avatar] 잘못된 아바타 번호입니다.");
 
-            for (int j = 0; j < i; j++)
-            {
-                if (model == avatarModels[j] ||
-                    model.transform.IsChildOf(avatarModels[j].transform) ||
-                    avatarModels[j].transform.IsChildOf(model.transform))
-                {
-                    Debug.LogError("[Avatar] 모델 4개는 서로 독립된 오브젝트여야 합니다.", this);
-                    return false;
-                }
-            }
+            return false;
         }
 
-        defaultCat.SetActive(false);
-        for (int i = 0; i < avatarModels.Length; i++)
-            avatarModels[i].SetActive(i == selectedIndex);
+        // 선택한 Material 연결 확인
+        if (avatarMaterials[selectedIndex] == null)
+        {
+            Debug.LogError(
+                $"[Avatar] Material {selectedIndex} 연결 누락");
 
-        Debug.Log($"[Avatar] 적용 완료: {selectedIndex} / {avatarModels[selectedIndex].name}", this);
+            return false;
+        }
+
+        // 기존 고양이 외형만 변경
+        catRenderer.sharedMaterial =
+            avatarMaterials[selectedIndex];
+
+        Debug.Log(
+            $"[Avatar] 외형 적용 완료: avatar_{selectedIndex}" +
+            $" / {avatarMaterials[selectedIndex].name}");
+
         return true;
     }
 }
