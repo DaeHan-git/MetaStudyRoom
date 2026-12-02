@@ -15,6 +15,16 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
     Transform page;
     DateTime displayedMonth;
     DateTime selectedDate;
+    float lastPageWidth = -1f;
+
+    void LateUpdate()
+    {
+        if (page == null) return;
+        float width = ((RectTransform)page).rect.width;
+        if (width <= 0 || Mathf.Abs(width - lastPageWidth) < .1f) return;
+        lastPageWidth = width;
+        Refresh();
+    }
     static readonly Color Ink = new Color32(23, 34, 56, 255);
     static readonly Color Muted = new Color32(125, 138, 146, 255);
     static readonly Color Green = new Color32(72, 124, 96, 255);
@@ -162,8 +172,10 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
             button.onClick.RemoveAllListeners();
             DateTime captured = date;
             button.onClick.AddListener(() => { selectedDate = captured; displayedMonth = new DateTime(captured.Year, captured.Month, 1); Refresh(); });
-            Transform dot = page.Find("StudyDot" + i);
+            Transform dot = cell.Find("StudyDot" + i) ?? page.Find("StudyDot" + i);
             if (dot == null) dot = CreateDot(i, cell);
+            LayoutDot(dot, cell);
+            UpdateSelectionRing(cell, date.Date == selectedDate.Date);
             dot.gameObject.SetActive(date.Month == displayedMonth.Month && StudyRecordStore.SecondsOn(date) > 0);
         }
         // The selected date/time is now shown in Summary; remove the duplicate block.
@@ -175,15 +187,71 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
     {
         var go = new GameObject("StudyDot" + index, typeof(RectTransform), typeof(Image));
         go.transform.SetParent(page, false);
-        var r = go.GetComponent<RectTransform>();
-        var day = dayCell as RectTransform;
-        r.anchorMin = r.anchorMax = new Vector2(0, 1);
-        r.pivot = new Vector2(0, 1);
-        r.anchoredPosition = day.anchoredPosition + new Vector2(15, -23);
-        r.sizeDelta = new Vector2(5, 5);
-        var image = go.GetComponent<Image>(); image.color = Green; image.raycastTarget = false;
+        var image = go.GetComponent<Image>();
+        image.color = Green;
+        image.raycastTarget = false;
         return go.transform;
     }
+
+    void LayoutDot(Transform dot, Transform cell)
+    {
+        var r = (RectTransform)dot;
+        r.SetParent(cell, false);
+        r.anchorMin = r.anchorMax = new Vector2(0.5f, 0f);
+        r.pivot = new Vector2(0.5f, 1f);
+        r.anchoredPosition = new Vector2(0f, -1f);
+        r.sizeDelta = new Vector2(5f, 5f);
+    }
+
+    static Sprite ringSprite;
+    static Sprite GetRingSprite()
+    {
+        if (ringSprite != null) return ringSprite;
+        const int size = 64;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.wrapMode = TextureWrapMode.Clamp;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float d = Vector2.Distance(new Vector2(x, y), new Vector2(31.5f, 31.5f));
+                float alpha = Mathf.Clamp01(30f - d) * Mathf.Clamp01(d - 26f);
+                tex.SetPixel(x, y, new Color(1, 1, 1, alpha));
+            }
+        tex.Apply();
+        ringSprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(.5f, .5f));
+        return ringSprite;
+    }
+
+    void UpdateSelectionRing(Transform cell, bool selected)
+    {
+        Transform existing = cell.Find("SelectionRing");
+        if (existing == null && !selected) return;
+        if (existing == null)
+        {
+            var go = new GameObject("SelectionRing", typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(cell, false);
+            existing = go.transform;
+            var image = go.GetComponent<Image>();
+            image.sprite = GetRingSprite();
+            image.color = Green;
+            image.raycastTarget = false;
+            var r = (RectTransform)existing;
+            r.anchorMin = r.anchorMax = r.pivot = new Vector2(.5f, .5f);
+            r.anchoredPosition = Vector2.zero;
+            r.sizeDelta = new Vector2(26f, 26f);
+        }
+        existing.gameObject.SetActive(selected);
+    }
+
+    // Positions use normalized horizontal anchors and fixed vertical design units.
+    static void Place(RectTransform r, float x, float y, float width, float height, Vector2 pivot)
+    {
+        r.anchorMin = r.anchorMax = new Vector2(x, 1f);
+        r.pivot = pivot;
+        r.anchoredPosition = new Vector2(0f, -y);
+        r.sizeDelta = new Vector2(width, height);
+    }
+
     // Graph labels are generated at runtime, so the existing scene layout stays unchanged.
     TMP_Text GetOrCreateGraphLabel(string objectName, TMP_Text fontReference, float fontSize)
     {
@@ -220,18 +288,20 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
         const float graphBottom = 777f;
         const float graphHeight = graphBottom - graphTop;
 
+        float pageWidth = ((RectTransform)page).rect.width;
+        const float left = 48f / 358f;
+        const float right = 331f / 358f;
+        float slot = (right - left) / 7f;
         var title = page.Find("WeeklyTitle") as RectTransform;
         if (title != null)
         {
-            title.anchoredPosition = new Vector2(27f, -584f);
-            title.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 304f);
+            Place(title, 27f / 358f, 584f, pageWidth * 304f / 358f, 24f, new Vector2(0, 1));
         }
         var background = page.Find("ChartBackground") as RectTransform;
         if (background != null)
         {
-            background.anchoredPosition = new Vector2(48f, -616f);
-            background.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 283f);
-            background.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 169f);
+            Place(background, left, 616f, pageWidth * (right - left), 169f, new Vector2(0, 1));
+            background.SetAsFirstSibling();
         }
 
         DateTime monday = selectedDate.AddDays(-((int)selectedDate.DayOfWeek + 6) % 7);
@@ -255,8 +325,7 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
             axisLabel.color = Muted;
             axisLabel.alignment = TextAlignmentOptions.Right;
             axisLabel.rectTransform.sizeDelta = new Vector2(42f, 18f);
-            axisLabel.rectTransform.anchoredPosition =
-                new Vector2(25f, -(graphBottom - graphHeight * tick / 3f));
+            Place(axisLabel.rectTransform, left - 6f / pageWidth, graphBottom - graphHeight * tick / 3f, 42f, 18f, new Vector2(1, .5f));
         }
 
         for (int i = 0; i < 7; i++)
@@ -264,16 +333,16 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
             var bar = page.Find("Bar" + i) as RectTransform;
             if (bar == null) continue;
             float height = graphHeight * seconds[i] / (axisMaxMinutes * 60f);
-            float barX = 74f + i * 36f;
-            bar.anchoredPosition = new Vector2(barX, -(graphBottom - height));
-            bar.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 22f);
-            bar.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
+            float barX = left + (i + .5f) * slot;
+            Place(bar, barX, graphBottom, Mathf.Min(26f, pageWidth * slot * .65f), height, new Vector2(.5f, 0));
+            bar.gameObject.SetActive(height > 0f);
+            bar.SetAsLastSibling();
 
             TMP_Text dateLabel = GetOrCreateGraphLabel("GraphDate" + i, reference, 10f);
             dateLabel.gameObject.SetActive(true);
             dateLabel.text = monday.AddDays(i).ToString("M/d");
             dateLabel.rectTransform.sizeDelta = new Vector2(36f, 18f);
-            dateLabel.rectTransform.anchoredPosition = new Vector2(barX + 11f, -800f);
+            Place(dateLabel.rectTransform, barX, 800f, pageWidth * slot, 18f, new Vector2(.5f, .5f));
             dateLabel.color = Muted;
 
             Transform oldDuration = page.Find("GraphDuration" + i);
