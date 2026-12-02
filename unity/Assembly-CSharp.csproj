@@ -87,6 +87,7 @@
     <Compile Include="Assets\Scripts\02_Home\StudyRecordStore.cs" />
     <Compile Include="Assets\Scripts\05_Character\DB\AvatarAppearanceApplier.cs" />
     <Compile Include="Assets\Scripts\05_Character\Room\RoomHeadcountDisplay.cs" />
+    <Compile Include="Assets\Scripts\03_RoomManagement\PlayerAvatarLoader.cs" />
     <Compile Include="Assets\Scripts\02_Home\LogoutButton.cs" />
     <Compile Include="Assets\Suriyun\Scripts\Swapper9.cs" />
     <Compile Include="Assets\Scripts\05_Character\Room\RoomSceneRouter.cs" />

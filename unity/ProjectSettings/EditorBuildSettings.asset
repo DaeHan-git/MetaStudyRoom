@@ -26,6 +26,9 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/03_RoomManagement/Maps/School/StudyRoom_School.unity
     guid: aecef4d0fde01f34db03814cfea27c33
+  - enabled: 1
+    path: Assets/Scenes/03_RoomManagement/AvatarCustomize.unity
+    guid: 6cb3ca425db24a547b04539d93cf9acb
   - enabled: 0
     path: Assets/Scenes/02_Home/02_Home.unity
     guid: 99c9720ab356a0642a771bea13969a05

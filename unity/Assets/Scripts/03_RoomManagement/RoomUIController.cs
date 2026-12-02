@@ -289,7 +289,8 @@ public class RoomUIController : MonoBehaviour
         roomListPanel.SetActive(panel == roomListPanel);
         createRoomPanel.SetActive(panel == createRoomPanel);
         mapSelectPanel.SetActive(panel == mapSelectPanel);
-        avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
+        if (avatarSelectPanel != null)
+            avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
     }
 
     void OpenCreate()
@@ -420,8 +421,7 @@ public class RoomUIController : MonoBehaviour
         ClearPasswordTarget();
         RefreshList();
         listStatusText.text = $"'{name}' 방을 만들었어요.";
-        RoomHeadcountDisplay.SetRoomInfo(name, 1, capacity);
-        ShowAvatar(sceneName);
+        ShowAvatar(sceneName, name, 1, capacity);
     }
 
     void SetFilter(string value)
@@ -526,8 +526,7 @@ public class RoomUIController : MonoBehaviour
         if (!CanEnterMap(room.map, sceneName, listStatusText)) return;
 
         int enteredCount = Mathf.Min(room.current + 1, room.capacity);
-        RoomHeadcountDisplay.SetRoomInfo(room.name, enteredCount, room.capacity);
-        ShowAvatar(sceneName);
+        ShowAvatar(sceneName, room.name, enteredCount, room.capacity);
     }
 
     string GetMapSceneName(string map)
@@ -550,48 +549,102 @@ public class RoomUIController : MonoBehaviour
         return false;
     }
 
-    void ShowAvatar(string sceneName)
+    // 아바타 선택 화면: 선택이 완료될 때까지 맵을 열지 않습니다.
+    void ShowAvatar(string sceneName, string roomName, int headcount, int capacity)
     {
+        if (enteringRoom) return;
+
+        if (avatarSelectPanel == null)
+        {
+            Debug.LogError("아바타 선택 프리팹이 연결되지 않았습니다.");
+            Show(roomListPanel);
+            listStatusText.text = "아바타 선택 화면을 열 수 없어요.";
+            return;
+        }
+
         avatarSelectPanel.Configure(
-            () =>
-            {
-                if (enteringRoom) return;
-                if (!Application.CanStreamedLevelBeLoaded(sceneName))
-                {
-                    Debug.LogError($"RoomUIController: 맵 씬을 열 수 없습니다: {sceneName}");
-                    Show(roomListPanel);
-                    listStatusText.text = "맵 씬을 열 수 없습니다. Scene List를 확인해 주세요.";
-                    return;
-                }
-
-                enteringRoom = true;
-
-                // 씬이 바뀌어 RoomUIController가 파괴되기 전에 KeepRout를 먼저 생성해 유지
-                PlayerJoystickMovement existingPlayer = FindFirstObjectByType<PlayerJoystickMovement>(FindObjectsInactive.Include);
-                if (existingPlayer == null)
-                {
-                    if (keepRoutPrefab == null)
-                    {
-                        Debug.LogError("RoomUIController: keepRoutPrefab이 연결되지 않았습니다.");
-                        enteringRoom = false;
-                        return;
-                    }
-
-                    GameObject spawnedRout = Instantiate(keepRoutPrefab);
-                    DontDestroyOnLoad(spawnedRout);
-                }
-                else
-                {
-                    RoomOptionButtonHandler handler = existingPlayer.transform.root.GetComponentInChildren<RoomOptionButtonHandler>(true);
-                    if (handler != null)
-                    {
-                        handler.SetObjectsActive(true);
-                    }
-                }
-
-                SceneManager.LoadSceneAsync(sceneName);
-            },
+            () => EnterRoomWithAvatar(sceneName, roomName, headcount, capacity),
             () => Show(roomListPanel));
+
+        avatarSelectPanel.transform.SetAsLastSibling();
         Show(avatarSelectPanel.gameObject);
+    }
+
+    // 저장 버튼 클릭 이후에만 실행됩니다.
+    void EnterRoomWithAvatar(string sceneName, string roomName,
+        int headcount, int capacity)
+    {
+        if (enteringRoom) return;
+        enteringRoom = true;
+
+        GameObject spawnedRout = null;
+        try
+        {
+            if (!Application.CanStreamedLevelBeLoaded(sceneName))
+                throw new InvalidOperationException(
+                    "맵 씬을 열 수 없습니다: " + sceneName);
+
+            // AvatarSelectManager가 저장한 캐릭터 번호 (0~3)
+            int selectedIndex = PlayerPrefs.GetInt("SelectedAvatarIndex", 0);
+            Debug.Log($"[방 입장] 선택한 아바타: {selectedIndex}, 씬: {sceneName}");
+
+            // 기존 Player가 있으면 재사용하고 없으면 KeepRout을 생성합니다.
+            PlayerJoystickMovement existingPlayer =
+                FindFirstObjectByType<PlayerJoystickMovement>(FindObjectsInactive.Include);
+
+            PlayerAvatarLoader avatarLoader;
+            if (existingPlayer == null)
+            {
+                if (keepRoutPrefab == null)
+                    throw new InvalidOperationException("KeepRout Prefab을 연결해 주세요.");
+
+                spawnedRout = Instantiate(keepRoutPrefab);
+                avatarLoader = spawnedRout.GetComponentInChildren<PlayerAvatarLoader>(true);
+            }
+            else
+            {
+                GameObject root = existingPlayer.transform.root.gameObject;
+                avatarLoader = existingPlayer.GetComponentInChildren<PlayerAvatarLoader>(true);
+                if (avatarLoader == null)
+                    avatarLoader = root.GetComponentInChildren<PlayerAvatarLoader>(true);
+
+                RoomOptionButtonHandler handler =
+                    root.GetComponentInChildren<RoomOptionButtonHandler>(true);
+                if (handler != null)
+                    handler.SetObjectsActive(true);
+            }
+
+            if (avatarLoader == null)
+                throw new InvalidOperationException(
+                    "KeepRout의 Player에 PlayerAvatarLoader를 추가해 주세요.");
+
+            // 기존 고양이 외형 대신 선택한 모델을 활성화합니다.
+            if (!avatarLoader.TryApplySelectedAvatar(selectedIndex))
+                throw new InvalidOperationException(
+                    "PlayerAvatarLoader의 기본 고양이와 아바타 모델 연결을 확인해 주세요.");
+
+            if (spawnedRout != null)
+                DontDestroyOnLoad(spawnedRout);
+
+            // 아바타 선택을 확정한 후 방 정보를 전달합니다.
+            RoomHeadcountDisplay.SetRoomInfo(roomName, headcount, capacity);
+
+            AsyncOperation operation = SceneManager.LoadSceneAsync(sceneName);
+            if (operation == null)
+                throw new InvalidOperationException("맵 씬 로드를 시작하지 못했습니다.");
+        }
+        catch (Exception e)
+        {
+            if (spawnedRout != null)
+            {
+                spawnedRout.SetActive(false);
+                Destroy(spawnedRout);
+            }
+
+            enteringRoom = false;
+            Show(roomListPanel);
+            listStatusText.text = "입장 실패: " + e.Message;
+            Debug.LogError($"[방 입장 실패] {e}");
+        }
     }
 }
