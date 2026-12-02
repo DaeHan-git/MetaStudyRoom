@@ -1,4 +1,3 @@
-
 using System;
 using UnityEngine;
 using UnityEngine.UI;
@@ -6,12 +5,12 @@ using UnityEngine.UI;
 public class AvatarSelectManager : MonoBehaviour
 {
     [Header("UI 연결")]
-    [SerializeField] private ToggleGroup avatarToggleGroup;
-    [SerializeField] private Toggle[] avatarToggles;
-    [SerializeField] private Button saveButton;
-    [SerializeField] private Button backButton;
+    [SerializeField] private ToggleGroup avatarToggleGroup; // AvatarGridGroup 연결
+    [SerializeField] private Toggle[] avatarToggles;         // AvatarItem 1~4 토글 배열
+    [SerializeField] private Button saveButton;              // 확인/저장 버튼 연결
+    [SerializeField] private Button backButton;              // 뒤로가기 버튼 연결
 
-    public const string AVATAR_KEY = "SelectedAvatarIndex";
+    private const string AVATAR_KEY = "SelectedAvatarIndex"; // 저장할 데이터 키 값
 
     private Action onConfirmCallback;
     private Action onBackCallback;
@@ -29,30 +28,14 @@ public class AvatarSelectManager : MonoBehaviour
             backButton.onClick.RemoveAllListeners();
             backButton.onClick.AddListener(OnClickBack);
         }
-
-        foreach (Toggle toggle in avatarToggles)
-        {
-            if (toggle != null)
-                toggle.group = avatarToggleGroup;
-        }
     }
 
-    private void OnEnable()
+    private void Start()
     {
+        // 이전 선택 데이터 불러오기 (기본값: 0번 아바타)
         int savedIndex = PlayerPrefs.GetInt(AVATAR_KEY, 0);
 
-        if (avatarToggles == null || avatarToggles.Length == 0)
-            return;
-
-        if (savedIndex < 0 ||
-            savedIndex >= avatarToggles.Length)
-        {
-            savedIndex = 0;
-        }
-
-        if (avatarToggles[savedIndex] != null)
-            avatarToggles[savedIndex].isOn = true;
-
+        // 이전 선택 데이터에 맞춰 토글 IsOn 설정
         for (int i = 0; i < avatarToggles.Length; i++)
         {
             if (avatarToggles[i] != null)
@@ -62,60 +45,50 @@ public class AvatarSelectManager : MonoBehaviour
         }
     }
 
-    // RoomUIController에서 호출
+    // RoomUIController에서 호출하는 콜백 설정 메서드
     public void Configure(Action onConfirm, Action onBack)
     {
         onConfirmCallback = onConfirm;
         onBackCallback = onBack;
     }
 
-    // 저장 버튼
+    // 저장 버튼 클릭 시 호출되는 함수
     public void OnClickSave()
     {
-        if (onConfirmCallback == null)
-            return;
-
         int selectedIndex = -1;
 
+        // 토글 중 현재 체크(isOn)된 토글 찾기
         for (int i = 0; i < avatarToggles.Length; i++)
         {
-            if (avatarToggles[i] != null &&
-                avatarToggles[i].isOn)
+            if (avatarToggles[i] != null && avatarToggles[i].isOn)
             {
                 selectedIndex = i;
                 break;
             }
         }
 
-        if (selectedIndex == -1)
+        if (selectedIndex != -1)
         {
-            Debug.LogWarning("아바타를 선택해 주세요.");
-            return;
+            // 선택된 인덱스 저장 (0: 첫번째, 1: 두번째 ...)
+            PlayerPrefs.SetInt(AVATAR_KEY, selectedIndex);
+            PlayerPrefs.Save();
+
+            Debug.Log($"[아바타 저장 완료] 선택된 아바타 인덱스: {selectedIndex}");
+
+            // 방 입장/씬 이동 콜백 실행
+            onConfirmCallback?.Invoke();
+        }
+        else
+        {
+            Debug.LogWarning("선택된 아바타가 없습니다.");
         }
 
-        // 선택한 캐릭터 번호 저장
-        PlayerPrefs.SetInt(AVATAR_KEY, selectedIndex);
-        PlayerPrefs.Save();
-
-        Debug.Log("[아바타 선택 완료] " + selectedIndex);
-
-        // 기존 방 입장 함수 실행
-        Action callback = onConfirmCallback;
-
-        onConfirmCallback = null;
-        onBackCallback = null;
-
-        callback.Invoke();
     }
 
-    // 뒤로가기 버튼
+    // 뒤로가기 버튼 클릭 시 호출되는 함수
     public void OnClickBack()
     {
-        Action callback = onBackCallback;
-
-        onConfirmCallback = null;
-        onBackCallback = null;
-
-        callback?.Invoke();
+        Debug.Log("뒤로가기 버튼 클릭됨");
+        onBackCallback?.Invoke();
     }
 }

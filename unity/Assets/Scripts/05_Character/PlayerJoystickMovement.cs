@@ -1,32 +1,26 @@
 using System.Collections;
 using System.Collections.Generic;
 using TMPro;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
-public class PlayerJoystickMovement : MonoBehaviour
+public class PlayerJoystickMovement : NetworkBehaviour
 {
-    public static PlayerJoystickMovement Instance { get; private set; }
-
-    [Header("Persistence")]
-    [Tooltip("씬 전환 시 플레이어 오브젝트를 파괴하지 않고 유지합니다.")]
-    public bool keepAcrossScenes = true;
+    public static PlayerJoystickMovement LocalInstance { get; private set; }
 
     [Header("Movement Settings")]
     public float moveSpeed = 5f;
     public float rotationSpeed = 10f;
 
-    [Header("Control Ownership")]
-    [Tooltip("로컬 플레이어(내 캐릭터)만 조이스틱 입력 및 착석 UI 제어를 허용합니다.")]
-    public bool isLocalPlayer = true;
-
     [Header("Joystick Reference")]
-    public GameObject joystickObj; // 앉을 때 숨기고 일어날 때 다시 띄울 조이스틱 오브젝트
+    public GameObject joystickObj;
     [HideInInspector] public Vector2 joystickInput;
 
     [Header("Camera Reference")]
     public Transform cameraTransform;
-    public CameraFollow cameraFollow; // 착석 시 카메라 구도 전환용
+    public CameraFollow cameraFollow;
 
     [Header("Sit Timer UI")]
     public GameObject sitTimerTextObj;
@@ -38,13 +32,13 @@ public class PlayerJoystickMovement : MonoBehaviour
     public AwayModeController awayModeController;
 
     [Header("Sitting Action Buttons UI")]
-    [Tooltip("앉아있을 때 화면에 표시할 버튼들(일어서기 버튼 포함 가능)")]
+    [Tooltip("앉아있을 때 화면에 표시할 UI들(TimerBG, StandUpBT, IsChangeBT 등)")]
     public List<GameObject> sitActionButtonObjs = new List<GameObject>();
 
     [Header("Hide On Sit UI")]
-    [Tooltip("앉아있을 때 서서히 숨기고, 일어날 때 다시 표시할 UI 목록")]
+    [Tooltip("앉아있을 때 숨기고, 일어날 때 다시 표시할 UI 목록(Joystick_Walk_Jelly, RoomOptionBT, IsWhereTXT 등)")]
     public List<GameObject> hideOnSitUIObjs = new List<GameObject>();
-    public float uiFadeDuration = 0.35f; // 페이드 인/아웃에 걸리는 시간(초)
+    public float uiFadeDuration = 0.35f;
 
     private readonly Dictionary<GameObject, Coroutine> uiFadeCoroutines = new Dictionary<GameObject, Coroutine>();
 
@@ -56,64 +50,30 @@ public class PlayerJoystickMovement : MonoBehaviour
 
     private bool lastIsMoving = false;
     private bool isSitting = false;
+    private bool componentsInitialized = false;
+
+    public bool IsSitting => isSitting;
+    public bool IsLocalControl => IsSpawned && IsOwner;
 
     void Awake()
     {
-        if (keepAcrossScenes)
-        {
-            if (Instance != null && Instance != this)
-            {
-                Destroy(gameObject);
-                return;
-            }
-            Instance = this;
-            DontDestroyOnLoad(gameObject);
-        }
-    }
-
-    void OnEnable()
-    {
-        SceneManager.sceneLoaded += OnSceneLoaded;
-    }
-
-    void OnDisable()
-    {
-        SceneManager.sceneLoaded -= OnSceneLoaded;
-        if (Instance == this)
-        {
-            Instance = null;
-        }
-    }
-
-    public void RefreshCameraReferences()
-    {
-        if (Camera.main != null)
-        {
-            cameraTransform = Camera.main.transform;
-            cameraFollow = cameraTransform.GetComponent<CameraFollow>();
-        }
-        if (cameraFollow == null)
-        {
-            cameraFollow = FindFirstObjectByType<CameraFollow>();
-        }
-        if (cameraTransform == null && cameraFollow != null)
-        {
-            cameraTransform = cameraFollow.transform;
-        }
+        InitializeComponents();
     }
 
     void Start()
     {
+        if (IsLocalControl)
+        {
+            RefreshLocalBindings();
+            ApplyInitialSitUIState();
+        }
+    }
+
+    private void InitializeComponents()
+    {
         characterController = GetComponent<CharacterController>();
         rb = GetComponent<Rigidbody>();
-        animator = GetComponent<Animator>();
-
-        RefreshCameraReferences();
-
-        if (awayModeController == null)
-        {
-            awayModeController = FindFirstObjectByType<AwayModeController>();
-        }
+        animator = GetComponentInChildren<Animator>(true);
 
         isUsingCharacterController = (characterController != null);
         isUsingRigidbody = (rb != null);
@@ -125,24 +85,225 @@ public class PlayerJoystickMovement : MonoBehaviour
 
         if (sitTimerTextObj != null)
         {
-            sitTimerText = sitTimerTextObj.GetComponent<TextMeshProUGUI>();
-            SetUIImmediate(sitTimerTextObj, false);
+            sitTimerText = sitTimerTextObj.GetComponentInChildren<TextMeshProUGUI>(true);
         }
 
-        SetSitActionButtonsImmediate(false);
-        SetHideOnSitUIImmediate(true);
+        componentsInitialized = true;
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        base.OnNetworkSpawn();
+        InitializeComponents();
+
+        if (IsOwner)
+        {
+            LocalInstance = this;
+            RefreshLocalBindings();
+            ApplyInitialSitUIState();
+
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            MoveToSceneSpawnPoint();
+            StartCoroutine(RebindAfterFrameRoutine());
+        }
+        else
+        {
+            if (joystickObj != null) joystickObj.SetActive(false);
+            if (sitTimerTextObj != null) sitTimerTextObj.SetActive(false);
+
+            for (int i = 0; i < sitActionButtonObjs.Count; i++)
+            {
+                if (sitActionButtonObjs[i] != null)
+                {
+                    sitActionButtonObjs[i].SetActive(false);
+                }
+            }
+        }
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        if (IsOwner)
+        {
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            if (LocalInstance == this)
+            {
+                LocalInstance = null;
+            }
+        }
+
+        base.OnNetworkDespawn();
+    }
+
+    private IEnumerator RebindAfterFrameRoutine()
+    {
+        yield return null;
+        if (!IsLocalControl) yield break;
+
+        InitializeComponents();
+        RefreshLocalBindings();
+        ApplyInitialSitUIState();
+    }
+
+    private void RefreshLocalBindings()
+    {
+        if (!IsLocalControl) return;
+
+        if (animator == null)
+        {
+            animator = GetComponentInChildren<Animator>(true);
+        }
+
+        RefreshCameraReferences();
+        AutoBindUIReferences();
+    }
+
+    private void ApplyInitialSitUIState()
+    {
+        if (!IsLocalControl) return;
+
+        if (sitTimerTextObj != null)
+        {
+            SetUIImmediate(sitTimerTextObj, isSitting);
+        }
+
+        SetSitActionButtonsImmediate(isSitting);
+        SetHideOnSitUIImmediate(!isSitting);
 
         if (joystickObj != null)
         {
-            joystickObj.SetActive(true);
+            joystickObj.SetActive(!isSitting);
         }
+    }
+
+    public void RefreshCameraReferences()
+    {
+        if (!IsLocalControl) return;
+
+        if (cameraFollow == null)
+        {
+            cameraFollow = FindFirstObjectByType<CameraFollow>(FindObjectsInactive.Include);
+        }
+
+        if (cameraFollow != null)
+        {
+            cameraFollow.SetTarget(transform);
+            cameraTransform = cameraFollow.transform;
+            return;
+        }
+
+        if (Camera.main != null)
+        {
+            cameraTransform = Camera.main.transform;
+            cameraFollow = cameraTransform.GetComponent<CameraFollow>();
+            if (cameraFollow != null)
+            {
+                cameraFollow.SetTarget(transform);
+            }
+        }
+    }
+
+    private void AutoBindUIReferences()
+    {
+        if (!IsLocalControl) return;
+
+        sitActionButtonObjs.RemoveAll(obj => obj == null);
+        hideOnSitUIObjs.RemoveAll(obj => obj == null);
+
+        if (awayModeController == null)
+        {
+            awayModeController = FindFirstObjectByType<AwayModeController>(FindObjectsInactive.Include);
+        }
+
+        if (joystickObj == null)
+        {
+            joystickObj = FindGameObjectByNames("Joystick_Walk_Jelly", "Joystick", "VirtualJoystick", "JoystickArea");
+            if (joystickObj == null)
+            {
+                var joystick = FindFirstObjectByType<VirtualJoystick>(FindObjectsInactive.Include);
+                if (joystick != null)
+                {
+                    joystickObj = joystick.gameObject;
+                }
+            }
+        }
+
+        if (sitTimerTextObj == null)
+        {
+            sitTimerTextObj = FindGameObjectByNames("TimerBG", "SitTimerText", "SitTimer", "TimerText", "Timer");
+        }
+
+        if (sitTimerTextObj != null && sitTimerText == null)
+        {
+            sitTimerText = sitTimerTextObj.GetComponentInChildren<TextMeshProUGUI>(true);
+        }
+
+        GameObject standUpBtnObj = FindGameObjectByNames("StandUpBT", "StandUpButton", "StandUpBt", "GetUpButton");
+        GameObject isChangeBtnObj = FindGameObjectByNames("IsChangeBT", "ischangingbt", "IsChangingBt", "IsChangingButton");
+
+        if (standUpBtnObj != null)
+        {
+            Button btn = standUpBtnObj.GetComponent<Button>();
+            if (btn != null)
+            {
+                btn.onClick.RemoveListener(StandUp);
+                btn.onClick.AddListener(StandUp);
+            }
+        }
+
+        AddUniqueObject(sitActionButtonObjs, sitTimerTextObj);
+        AddUniqueObject(sitActionButtonObjs, standUpBtnObj);
+        AddUniqueObject(sitActionButtonObjs, isChangeBtnObj);
+
+        GameObject roomOptionBtnObj = FindGameObjectByNames("RoomOptionBT", "roomoptionbt", "RoomOptionBt", "RoomOptionButton");
+        GameObject isWhereTxtObj = FindGameObjectByNames("IsWhereTXT", "iswherebt", "IsWhereBt", "IsWhereButton");
+
+        AddUniqueObject(hideOnSitUIObjs, joystickObj);
+        AddUniqueObject(hideOnSitUIObjs, roomOptionBtnObj);
+        AddUniqueObject(hideOnSitUIObjs, isWhereTxtObj);
+    }
+
+    private void AddUniqueObject(List<GameObject> targetList, GameObject obj)
+    {
+        if (targetList == null || obj == null) return;
+        if (!targetList.Contains(obj))
+        {
+            targetList.Add(obj);
+        }
+    }
+
+    private GameObject FindGameObjectByNames(params string[] candidateNames)
+    {
+        if (candidateNames == null || candidateNames.Length == 0) return null;
+
+        var allTransforms = Resources.FindObjectsOfTypeAll<Transform>();
+        foreach (string candidate in candidateNames)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            string targetLower = candidate.Trim().ToLowerInvariant();
+
+            foreach (var tr in allTransforms)
+            {
+                if (tr == null || !tr.gameObject.scene.IsValid()) continue;
+                if (tr.name.Trim().ToLowerInvariant() == targetLower)
+                {
+                    return tr.gameObject;
+                }
+            }
+        }
+
+        return null;
     }
 
     void Update()
     {
-        if (!isLocalPlayer) return;
+        if (!IsLocalControl) return;
 
-        // 1. 앉아있는 상태일 때 (조이스틱 숨김, 자리비움이 아닐 때만 타이머 가동)
+        if (cameraTransform == null || cameraFollow == null)
+        {
+            RefreshCameraReferences();
+        }
+
         if (isSitting)
         {
             bool isAway = (awayModeController != null && awayModeController.IsAway);
@@ -154,7 +315,6 @@ public class PlayerJoystickMovement : MonoBehaviour
             return;
         }
 
-        // 2. 평상시 이동 및 회전 처리
         Vector3 rawInput = new Vector3(joystickInput.x, 0f, joystickInput.y);
         bool isMoving = rawInput.magnitude > 0.1f;
 
@@ -198,7 +358,7 @@ public class PlayerJoystickMovement : MonoBehaviour
 
     void FixedUpdate()
     {
-        if (!isLocalPlayer) return;
+        if (!IsLocalControl) return;
         if (isSitting || cameraTransform == null) return;
 
         Vector3 rawInput = new Vector3(joystickInput.x, 0f, joystickInput.y);
@@ -241,13 +401,18 @@ public class PlayerJoystickMovement : MonoBehaviour
 
     public void SetJoystickInput(Vector2 input)
     {
-        if (!isLocalPlayer || isSitting) return;
+        if (!IsLocalControl || isSitting) return;
         joystickInput = input;
     }
 
     public void SitOnChair(Transform chairSitPos)
     {
-        if (!isLocalPlayer) return;
+        if (!IsLocalControl) return;
+        if (isSitting) return;
+        if (chairSitPos == null) return;
+
+        if (!componentsInitialized) InitializeComponents();
+        AutoBindUIReferences();
 
         isSitting = true;
         sittingTime = 0f;
@@ -268,29 +433,50 @@ public class PlayerJoystickMovement : MonoBehaviour
         FadeSitActionButtons(true);
         FadeHideOnSitUI(false);
 
+        if (rb != null)
+        {
+            if (!rb.isKinematic)
+            {
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
+            rb.isKinematic = true;
+        }
+
+        if (characterController != null)
+        {
+            characterController.enabled = false;
+        }
+
         transform.position = chairSitPos.position;
         transform.rotation = chairSitPos.rotation;
-
-        if (rb != null) rb.isKinematic = true;
-        if (characterController != null) characterController.enabled = false;
 
         if (animator != null)
         {
             animator.SetBool("IsSit", true);
             animator.SetBool("IsMoving", false);
+            lastIsMoving = false;
+        }
+
+        if (cameraFollow == null)
+        {
+            RefreshCameraReferences();
         }
 
         if (cameraFollow != null)
         {
+            cameraFollow.SetTarget(transform);
             cameraFollow.SetSittingState(true, chairSitPos);
         }
     }
 
-    // UI 버튼의 OnClick() 이벤트에 이 메서드를 연결하세요
     public void StandUp()
     {
-        if (!isLocalPlayer) return;
+        if (!IsLocalControl) return;
         if (!isSitting) return;
+
+        if (!componentsInitialized) InitializeComponents();
+        AutoBindUIReferences();
 
         float totalStudyDuration = sittingTime;
         isSitting = false;
@@ -323,8 +509,14 @@ public class PlayerJoystickMovement : MonoBehaviour
             }
         }
 
+        if (cameraFollow == null)
+        {
+            RefreshCameraReferences();
+        }
+
         if (cameraFollow != null)
         {
+            cameraFollow.SetTarget(transform);
             cameraFollow.SetSittingState(false);
         }
     }
@@ -435,21 +627,41 @@ public class PlayerJoystickMovement : MonoBehaviour
         uiFadeCoroutines.Remove(obj);
     }
 
-    // 추가 버튼용 예시 메서드 (원하는 기능으로 교체/추가해서 버튼 OnClick에 연결)
     public void OnSitExtraAction1()
     {
-        if (!isLocalPlayer || !isSitting) return;
+        if (!IsLocalControl || !isSitting) return;
         Debug.Log("앉은 상태 추가 버튼 1 클릭");
     }
 
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
-        RefreshCameraReferences();
+        if (!IsLocalControl) return;
+        RefreshLocalBindings();
         MoveToSceneSpawnPoint();
+        StartCoroutine(RebindAfterFrameRoutine());
+    }
+
+    private void TeleportTo(Vector3 position, Quaternion rotation)
+    {
+        bool hadCC = (characterController != null && characterController.enabled);
+        if (hadCC) characterController.enabled = false;
+
+        if (rb != null && !rb.isKinematic)
+        {
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+        }
+
+        transform.position = position;
+        transform.rotation = rotation;
+
+        if (hadCC) characterController.enabled = true;
     }
 
     public void MoveToSceneSpawnPoint()
     {
+        if (!IsLocalControl) return;
+
         SceneSpawnPoint spawnPoint = FindFirstObjectByType<SceneSpawnPoint>();
         if (spawnPoint == null)
         {
@@ -457,27 +669,12 @@ public class PlayerJoystickMovement : MonoBehaviour
             return;
         }
 
-        // 앉아있는 상태로 씬이 바뀌었다면 앉기 상태 해제
         if (isSitting)
         {
             StandUp();
         }
 
-        // CharacterController / Rigidbody가 좌표를 덮어쓰지 않도록 잠시 비활성화 후 이동
-        bool hadCC = (characterController != null && characterController.enabled);
-        if (hadCC) characterController.enabled = false;
-
-        if (rb != null)
-        {
-            rb.linearVelocity = Vector3.zero;
-            rb.angularVelocity = Vector3.zero;
-        }
-
-        transform.position = spawnPoint.transform.position;
-        transform.rotation = spawnPoint.transform.rotation;
-
-        if (hadCC) characterController.enabled = true;
-
+        TeleportTo(spawnPoint.transform.position, spawnPoint.transform.rotation);
         Debug.Log($"[PlayerJoystickMovement] 스폰 위치('{spawnPoint.name}')로 이동 완료: {spawnPoint.transform.position}");
     }
 }

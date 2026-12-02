@@ -3,9 +3,56 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using TMPro;
+using Unity.Netcode;
 using UnityEngine;
-using UnityEngine.UI;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+[Serializable]
+public class ActiveRoomData
+{
+    public string roomName;
+    public string category;
+    public string map;
+    public int currentCount;
+    public int capacity;
+    public bool isPrivate;
+    public bool textChat;
+    public bool voiceChat;
+}
+
+public static class ActiveRoomContext
+{
+    public static ActiveRoomData CurrentRoom { get; private set; }
+
+    public static void SetRoom(
+        string roomName,
+        string category,
+        string map,
+        int currentCount,
+        int capacity,
+        bool isPrivate,
+        bool textChat,
+        bool voiceChat)
+    {
+        CurrentRoom = new ActiveRoomData
+        {
+            roomName = roomName,
+            category = category,
+            map = map,
+            currentCount = currentCount,
+            capacity = capacity,
+            isPrivate = isPrivate,
+            textChat = textChat,
+            voiceChat = voiceChat
+        };
+    }
+
+    public static void Clear()
+    {
+        CurrentRoom = null;
+    }
+}
 
 public class RoomUIController : MonoBehaviour
 {
@@ -54,8 +101,10 @@ public class RoomUIController : MonoBehaviour
     public Sprite libraryImage;
     public Sprite schoolImage;
 
-    [Header("6. KeepRout 프리팹 (입장 시 생성)")]
-    [SerializeField] private GameObject keepRoutPrefab;
+    [Header("6. NetworkManager & Player & Chat 프리팹")]
+    [SerializeField] private NetworkManager networkManagerPrefab;
+    [SerializeField] private NetworkObject playerPrefab;
+    [SerializeField] private ChatNetworkRelay chatRelayPrefab;
 
     [Header("7번 패널: 맵별 씬 이름 (.unity 제외)")]
     [SerializeField] string cafeSceneName = "StudyRoom_Cafe";
@@ -67,7 +116,6 @@ public class RoomUIController : MonoBehaviour
     bool creatingRoomAfterMap;
     AvatarSelectManager avatarSelectPanel;
 
-    // 이전 버전에서 드롭다운에 사용하던 프로그래밍 표기도 같은 탭에서 찾는다.
     static string NormalizeCategory(string category)
     {
         string label = (category ?? "").Trim();
@@ -81,11 +129,9 @@ public class RoomUIController : MonoBehaviour
         public int current, capacity;
         public bool isPrivate, textChat, voiceChat;
 
-        // 비공개 방은 비밀번호 원문 대신 확인용 값만 저장해요.
         public string passwordSalt;
         public string passwordHash;
 
-        // 기존 CreateRoom()의 password = ... 코드를 그대로 사용할 수 있어요.
         public string password
         {
             set
@@ -166,7 +212,6 @@ public class RoomUIController : MonoBehaviour
         rooms.Clear();
         roomLoadFailed = false;
 
-        // 처음 실행한 경우에만 예시 방을 넣어요.
         if (!File.Exists(RoomSavePath))
         {
             AddExampleRooms();
@@ -185,7 +230,6 @@ public class RoomUIController : MonoBehaviour
         }
         catch (Exception e)
         {
-            // 읽지 못한 파일을 빈 목록으로 덮어쓰지 않도록 해요.
             roomLoadFailed = true;
             Debug.LogError($"방 목록 불러오기 실패: {RoomSavePath}\n{e.Message}");
         }
@@ -199,7 +243,9 @@ public class RoomUIController : MonoBehaviour
             category = "코딩",
             map = "카페",
             current = 3,
-            capacity = 6
+            capacity = 6,
+            textChat = true,
+            voiceChat = false
         });
 
         rooms.Add(new Room
@@ -208,7 +254,9 @@ public class RoomUIController : MonoBehaviour
             category = "자격증",
             map = "도서관",
             current = 5,
-            capacity = 8
+            capacity = 8,
+            textChat = true,
+            voiceChat = false
         });
 
         rooms.Add(new Room
@@ -219,7 +267,9 @@ public class RoomUIController : MonoBehaviour
             current = 1,
             capacity = 4,
             isPrivate = true,
-            password = "1234"
+            password = "1234",
+            textChat = true,
+            voiceChat = true
         });
     }
 
@@ -245,7 +295,6 @@ public class RoomUIController : MonoBehaviour
         categoryDropdown.AddOptions(new List<string> { Coding, Language, Certificate });
         privateToggle.group = null;
 
-        // 목록 화면
         openCreateButton.onClick.AddListener(OpenCreate);
         searchInput.onValueChanged.AddListener(_ => RefreshList());
         allButton.onClick.AddListener(() => SetFilter("전체"));
@@ -253,13 +302,11 @@ public class RoomUIController : MonoBehaviour
         languageButton.onClick.AddListener(() => SetFilter(Language));
         certificateButton.onClick.AddListener(() => SetFilter(Certificate));
 
-        // 방 만들기 화면
         createBackButton.onClick.AddListener(() => Show(roomListPanel));
         privateToggle.onValueChanged.AddListener(UpdatePasswordField);
         openMapButton.onClick.AddListener(OpenMaps);
         submitRoomButton.onClick.AddListener(CreateRoom);
 
-        // 맵 선택 화면
         cafeCard.onClick.AddListener(() => SelectMap("카페"));
         libraryCard.onClick.AddListener(() => SelectMap("도서관"));
         schoolCard.onClick.AddListener(() => SelectMap("학교"));
@@ -277,10 +324,140 @@ public class RoomUIController : MonoBehaviour
         RefreshList();
     }
 
+    private void EnsureNetworkManager()
+    {
+        if (NetworkManager.Singleton != null)
+        {
+            var managers = FindObjectsByType<NetworkManager>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < managers.Length; i++)
+            {
+                if (managers[i] != null && managers[i] != NetworkManager.Singleton)
+                {
+                    Destroy(managers[i].gameObject);
+                }
+            }
+            return;
+        }
+
+        if (networkManagerPrefab != null)
+        {
+            NetworkManager spawned = Instantiate(networkManagerPrefab);
+            DontDestroyOnLoad(spawned.gameObject);
+        }
+        else
+        {
+            Debug.LogError("RoomUIController: Network Manager Prefab이 연결되지 않았습니다.");
+        }
+    }
+
+    private void EnsureChatRelaySpawned()
+    {
+        var nm = NetworkManager.Singleton;
+        if (nm == null || !nm.IsListening || !nm.IsServer) return;
+        if (chatRelayPrefab == null) return;
+        if (ChatNetworkRelay.Instance != null && ChatNetworkRelay.Instance.IsSpawned) return;
+
+        ChatNetworkRelay relay = Instantiate(chatRelayPrefab);
+        relay.NetworkObject.Spawn(destroyWithScene: false);
+    }
+
+    private void CleanupChatRelays()
+    {
+        var relays = FindObjectsByType<ChatNetworkRelay>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        for (int i = 0; i < relays.Length; i++)
+        {
+            ChatNetworkRelay relay = relays[i];
+            if (relay == null) continue;
+
+            if (relay.IsSpawned && NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && relay.NetworkObject != null)
+            {
+                relay.NetworkObject.Despawn(destroy: true);
+            }
+            else if (relay.gameObject != null)
+            {
+                Destroy(relay.gameObject);
+            }
+        }
+    }
+
+    private void CleanupNetworkManagers()
+    {
+        if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
+        {
+            NetworkManager.Singleton.Shutdown();
+        }
+
+        var managers = FindObjectsByType<NetworkManager>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        NetworkManager keep = NetworkManager.Singleton;
+        for (int i = 0; i < managers.Length; i++)
+        {
+            NetworkManager nm = managers[i];
+            if (nm == null) continue;
+
+            if (keep == null)
+            {
+                keep = nm;
+                continue;
+            }
+
+            if (nm != keep)
+            {
+                Destroy(nm.gameObject);
+            }
+        }
+    }
+
+    private void EnsureLocalPlayerSpawnedAfterSceneLoad(string sceneName)
+    {
+        NetworkObject prefabToSpawn = playerPrefab;
+        if (prefabToSpawn == null) return;
+
+        void OnLoadEventCompleted(
+            string loadedSceneName,
+            LoadSceneMode mode,
+            List<ulong> clientsCompleted,
+            List<ulong> clientsTimedOut)
+        {
+            if (loadedSceneName != sceneName) return;
+
+            var nm = NetworkManager.Singleton;
+            if (nm != null && nm.SceneManager != null)
+            {
+                nm.SceneManager.OnLoadEventCompleted -= OnLoadEventCompleted;
+            }
+
+            if (nm == null || !nm.IsListening || !nm.IsServer) return;
+
+            var localClient = nm.LocalClient;
+            if (localClient != null && localClient.PlayerObject != null && localClient.PlayerObject.IsSpawned)
+                return;
+
+            NetworkObject spawnedPlayer = Instantiate(prefabToSpawn);
+            spawnedPlayer.SpawnAsPlayerObject(nm.LocalClientId, destroyWithScene: true);
+        }
+
+        var netManager = NetworkManager.Singleton;
+        if (netManager != null && netManager.SceneManager != null && netManager.IsServer)
+        {
+            netManager.SceneManager.OnLoadEventCompleted -= OnLoadEventCompleted;
+            netManager.SceneManager.OnLoadEventCompleted += OnLoadEventCompleted;
+        }
+    }
+
     public void OpenRoomList()
     {
         if (roomListPanel == null) return;
-        RefreshList();
+        enteringRoom = false;
+        filter = "전체";
+        ActiveRoomContext.Clear();
+
+        FindFirstObjectByType<RoomChatManager>(FindObjectsInactive.Include)?.ClearChat();
+
+        CleanupChatRelays();
+        CleanupNetworkManagers();
+
+        if (searchInput != null)
+            searchInput.SetTextWithoutNotify("");
         Show(roomListPanel);
     }
 
@@ -289,8 +466,12 @@ public class RoomUIController : MonoBehaviour
         roomListPanel.SetActive(panel == roomListPanel);
         createRoomPanel.SetActive(panel == createRoomPanel);
         mapSelectPanel.SetActive(panel == mapSelectPanel);
-        if (avatarSelectPanel != null)
-            avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
+        avatarSelectPanel.gameObject.SetActive(panel == avatarSelectPanel.gameObject);
+
+        if (panel == roomListPanel && Application.isPlaying)
+        {
+            RefreshList();
+        }
     }
 
     void OpenCreate()
@@ -300,7 +481,7 @@ public class RoomUIController : MonoBehaviour
         createPasswordInput.text = "";
         privateToggle.SetIsOnWithoutNotify(false);
         categoryDropdown.value = 0;
-        maxPeopleDropdown.value = 2; // 2명, 4명, 6명, 8명 순서
+        maxPeopleDropdown.value = 2;
         textChatToggle.isOn = true;
         voiceChatToggle.isOn = false;
         confirmedMap = "카페";
@@ -394,18 +575,22 @@ public class RoomUIController : MonoBehaviour
         int[] capacities = { 2, 4, 6, 8 };
         int selectedIndex = maxPeopleDropdown.value;
         int capacity = capacities[selectedIndex];
+        string category = categoryDropdown.options[categoryDropdown.value].text;
+        bool isPrivate = privateToggle.isOn;
+        bool textChat = textChatToggle.isOn;
+        bool voiceChat = voiceChatToggle.isOn;
 
         rooms.Insert(0, new Room
         {
             name = name,
-            category = categoryDropdown.options[categoryDropdown.value].text,
+            category = category,
             map = confirmedMap,
             current = 1,
             capacity = capacity,
-            isPrivate = privateToggle.isOn,
-            password = privateToggle.isOn ? createPasswordInput.text : "",
-            textChat = textChatToggle.isOn,
-            voiceChat = voiceChatToggle.isOn
+            isPrivate = isPrivate,
+            password = isPrivate ? createPasswordInput.text : "",
+            textChat = textChat,
+            voiceChat = voiceChat
         });
 
         if (!SaveRooms())
@@ -421,7 +606,19 @@ public class RoomUIController : MonoBehaviour
         ClearPasswordTarget();
         RefreshList();
         listStatusText.text = $"'{name}' 방을 만들었어요.";
-        ShowAvatar(sceneName, name, 1, capacity);
+
+        ActiveRoomContext.SetRoom(
+            name,
+            category,
+            confirmedMap,
+            1,
+            capacity,
+            isPrivate,
+            textChat,
+            voiceChat);
+
+        RoomHeadcountDisplay.SetRoomInfo(name, 1, capacity);
+        ShowAvatar(sceneName);
     }
 
     void SetFilter(string value)
@@ -441,6 +638,11 @@ public class RoomUIController : MonoBehaviour
             Destroy(card);
         }
         visibleCards.Clear();
+
+        if (Application.isPlaying)
+        {
+            LoadRooms();
+        }
 
         if (roomLoadFailed)
         {
@@ -526,7 +728,20 @@ public class RoomUIController : MonoBehaviour
         if (!CanEnterMap(room.map, sceneName, listStatusText)) return;
 
         int enteredCount = Mathf.Min(room.current + 1, room.capacity);
-        ShowAvatar(sceneName, room.name, enteredCount, room.capacity);
+        string normalizedCategory = NormalizeCategory(room.category);
+
+        ActiveRoomContext.SetRoom(
+            room.name,
+            normalizedCategory,
+            room.map,
+            enteredCount,
+            room.capacity,
+            room.isPrivate,
+            room.textChat,
+            room.voiceChat);
+
+        RoomHeadcountDisplay.SetRoomInfo(room.name, enteredCount, room.capacity);
+        ShowAvatar(sceneName);
     }
 
     string GetMapSceneName(string map)
@@ -549,102 +764,60 @@ public class RoomUIController : MonoBehaviour
         return false;
     }
 
-    // 아바타 선택 화면: 선택이 완료될 때까지 맵을 열지 않습니다.
-    void ShowAvatar(string sceneName, string roomName, int headcount, int capacity)
+    void ShowAvatar(string sceneName)
     {
-        if (enteringRoom) return;
-
-        if (avatarSelectPanel == null)
-        {
-            Debug.LogError("아바타 선택 프리팹이 연결되지 않았습니다.");
-            Show(roomListPanel);
-            listStatusText.text = "아바타 선택 화면을 열 수 없어요.";
-            return;
-        }
-
         avatarSelectPanel.Configure(
-            () => EnterRoomWithAvatar(sceneName, roomName, headcount, capacity),
+            () =>
+            {
+                if (enteringRoom) return;
+
+                if (!Application.CanStreamedLevelBeLoaded(sceneName))
+                {
+                    Debug.LogError($"RoomUIController: 맵 씬을 열 수 없습니다: {sceneName}");
+                    Show(roomListPanel);
+                    listStatusText.text = "맵 씬을 열 수 없습니다. Scene List를 확인해 주세요.";
+                    return;
+                }
+
+                enteringRoom = true;
+                EnsureNetworkManager();
+
+                var nm = NetworkManager.Singleton;
+                if (nm != null && !nm.IsListening)
+                {
+                    bool startedAsHost = nm.StartHost();
+                    if (!startedAsHost)
+                    {
+                        Debug.LogWarning("RoomUIController: 7777 포트 점유 또는 호스트 시작 실패 -> StartClient로 접속을 시도합니다.");
+                        nm.StartClient();
+                    }
+                }
+
+                if (nm != null &&
+                    nm.IsListening &&
+                    nm.IsServer)
+                {
+                    EnsureChatRelaySpawned();
+                }
+
+                if (nm != null &&
+                    nm.IsListening &&
+                    nm.IsServer &&
+                    nm.SceneManager != null)
+                {
+                    EnsureLocalPlayerSpawnedAfterSceneLoad(sceneName);
+                    var status = nm.SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
+                    if (status != SceneEventProgressStatus.Started)
+                    {
+                        SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
+                    }
+                }
+                else
+                {
+                    SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
+                }
+            },
             () => Show(roomListPanel));
-
-        avatarSelectPanel.transform.SetAsLastSibling();
         Show(avatarSelectPanel.gameObject);
-    }
-
-    // 저장 버튼 클릭 이후에만 실행됩니다.
-    void EnterRoomWithAvatar(string sceneName, string roomName,
-        int headcount, int capacity)
-    {
-        if (enteringRoom) return;
-        enteringRoom = true;
-
-        GameObject spawnedRout = null;
-        try
-        {
-            if (!Application.CanStreamedLevelBeLoaded(sceneName))
-                throw new InvalidOperationException(
-                    "맵 씬을 열 수 없습니다: " + sceneName);
-
-            // AvatarSelectManager가 저장한 캐릭터 번호 (0~3)
-            int selectedIndex = PlayerPrefs.GetInt("SelectedAvatarIndex", 0);
-            Debug.Log($"[방 입장] 선택한 아바타: {selectedIndex}, 씬: {sceneName}");
-
-            // 기존 Player가 있으면 재사용하고 없으면 KeepRout을 생성합니다.
-            PlayerJoystickMovement existingPlayer =
-                FindFirstObjectByType<PlayerJoystickMovement>(FindObjectsInactive.Include);
-
-            PlayerAvatarLoader avatarLoader;
-            if (existingPlayer == null)
-            {
-                if (keepRoutPrefab == null)
-                    throw new InvalidOperationException("KeepRout Prefab을 연결해 주세요.");
-
-                spawnedRout = Instantiate(keepRoutPrefab);
-                avatarLoader = spawnedRout.GetComponentInChildren<PlayerAvatarLoader>(true);
-            }
-            else
-            {
-                GameObject root = existingPlayer.transform.root.gameObject;
-                avatarLoader = existingPlayer.GetComponentInChildren<PlayerAvatarLoader>(true);
-                if (avatarLoader == null)
-                    avatarLoader = root.GetComponentInChildren<PlayerAvatarLoader>(true);
-
-                RoomOptionButtonHandler handler =
-                    root.GetComponentInChildren<RoomOptionButtonHandler>(true);
-                if (handler != null)
-                    handler.SetObjectsActive(true);
-            }
-
-            if (avatarLoader == null)
-                throw new InvalidOperationException(
-                    "KeepRout의 Player에 PlayerAvatarLoader를 추가해 주세요.");
-
-            // 기존 고양이 외형 대신 선택한 모델을 활성화합니다.
-            if (!avatarLoader.TryApplySelectedAvatar(selectedIndex))
-                throw new InvalidOperationException(
-                    "PlayerAvatarLoader의 기본 고양이와 아바타 모델 연결을 확인해 주세요.");
-
-            if (spawnedRout != null)
-                DontDestroyOnLoad(spawnedRout);
-
-            // 아바타 선택을 확정한 후 방 정보를 전달합니다.
-            RoomHeadcountDisplay.SetRoomInfo(roomName, headcount, capacity);
-
-            AsyncOperation operation = SceneManager.LoadSceneAsync(sceneName);
-            if (operation == null)
-                throw new InvalidOperationException("맵 씬 로드를 시작하지 못했습니다.");
-        }
-        catch (Exception e)
-        {
-            if (spawnedRout != null)
-            {
-                spawnedRout.SetActive(false);
-                Destroy(spawnedRout);
-            }
-
-            enteringRoom = false;
-            Show(roomListPanel);
-            listStatusText.text = "입장 실패: " + e.Message;
-            Debug.LogError($"[방 입장 실패] {e}");
-        }
     }
 }
