@@ -1,3 +1,4 @@
+using Unity.Netcode;
 using UnityEngine;
 
 public class CameraFollow : MonoBehaviour
@@ -9,10 +10,12 @@ public class CameraFollow : MonoBehaviour
     public float lookAtHeight = 1.5f;
 
     [Header("Sitting Face Framing")]
-    public Vector3 sittingOffset = new Vector3(0.3f, 0.95f, 1.5f);
-    public float sittingFaceHeight = 0.75f;
-    public float faceForwardSign = 1f;
-    public bool ignoreObstacleWhenSitting = true; // 앉을 때 장애물 회피 임시 무시 여부
+    public Vector3 sittingOffset = new Vector3(0.82f, 0.65f, 3.1f);
+    public float sittingFaceHeight = 0.43f;
+    public float faceForwardSign = 0.51f;
+    public float sittingSmoothSpeed = 8f;
+    public bool snapWhenSitting = true;
+    public bool ignoreObstacleWhenSitting = true;
 
     [Header("Obstacle Avoidance")]
     public LayerMask collisionMask = ~0;
@@ -20,20 +23,76 @@ public class CameraFollow : MonoBehaviour
     public float sphereRadius = 0.25f;
     public float collisionBuffer = 0.2f;
 
+    [Header("Debug")]
+    public bool logStateChanges = true;
+
     private bool isSitting = false;
+    private Vector3 lockedChairPos;
+    private Quaternion lockedChairRot;
+    private bool hasLockedChair = false;
+
+    public void SetTarget(Transform newTarget)
+    {
+        if (newTarget == null) return;
+
+        var netObj = newTarget.GetComponentInParent<NetworkObject>();
+        if (netObj != null && (!netObj.IsSpawned || !netObj.IsOwner))
+        {
+            return;
+        }
+
+        target = newTarget;
+    }
 
     public void SetSittingState(bool sitting, Transform chairTransform = null)
     {
+        bool prevSitting = isSitting;
+        bool prevHasLocked = hasLockedChair;
+
         isSitting = sitting;
-        Debug.Log($"[CameraFollow] isSitting = {isSitting}");
+
+        if (sitting && chairTransform != null)
+        {
+            lockedChairPos = chairTransform.position;
+            lockedChairRot = chairTransform.rotation;
+            hasLockedChair = true;
+        }
+        else if (!sitting)
+        {
+            hasLockedChair = false;
+        }
+
+        if (logStateChanges && (prevSitting != isSitting || prevHasLocked != hasLockedChair))
+        {
+            Debug.Log($"[CameraFollow] SetSittingState -> isSitting: {isSitting}, hasLockedChair: {hasLockedChair}, chair: {(chairTransform != null ? chairTransform.name : "null")}");
+        }
     }
 
     void LateUpdate()
     {
-        if (target == null) return;
+        if (!IsValidOwnerTarget(target))
+        {
+            target = null;
+            TryBindLocalPlayerTarget();
+            if (target == null) return;
+        }
+
+        Vector3 refPos;
+        Quaternion refRot;
+
+        if (isSitting && hasLockedChair)
+        {
+            refPos = lockedChairPos;
+            refRot = lockedChairRot;
+        }
+        else
+        {
+            refPos = target.position;
+            refRot = target.rotation;
+        }
 
         float activeLookHeight = isSitting ? sittingFaceHeight : lookAtHeight;
-        Vector3 pivot = target.position + Vector3.up * activeLookHeight;
+        Vector3 pivot = refPos + Vector3.up * activeLookHeight;
 
         Vector3 desiredPosition;
         if (isSitting)
@@ -43,11 +102,11 @@ public class CameraFollow : MonoBehaviour
                 sittingOffset.y,
                 Mathf.Abs(sittingOffset.z) * faceForwardSign
             );
-            desiredPosition = target.position + target.TransformDirection(localFaceOffset);
+            desiredPosition = refPos + (refRot * localFaceOffset);
         }
         else
         {
-            desiredPosition = target.position + target.TransformDirection(offset);
+            desiredPosition = refPos + (refRot * offset);
         }
 
         Vector3 finalTargetPosition = desiredPosition;
@@ -80,8 +139,47 @@ public class CameraFollow : MonoBehaviour
             }
         }
 
-        transform.position = Vector3.Lerp(transform.position, finalTargetPosition, smoothSpeed * Time.deltaTime);
+        if (isSitting && snapWhenSitting)
+        {
+            transform.position = finalTargetPosition;
+            transform.LookAt(pivot);
+            return;
+        }
+
+        float activeSpeed = isSitting ? sittingSmoothSpeed : smoothSpeed;
+        float lerpFactor = 1f - Mathf.Exp(-activeSpeed * Time.deltaTime);
+
+        float snapThreshold = isSitting ? 0.01f : 0.002f;
+        if (Vector3.Distance(transform.position, finalTargetPosition) <= snapThreshold)
+        {
+            transform.position = finalTargetPosition;
+        }
+        else
+        {
+            transform.position = Vector3.Lerp(transform.position, finalTargetPosition, lerpFactor);
+        }
+
         transform.LookAt(pivot);
+    }
+
+    private bool IsValidOwnerTarget(Transform candidate)
+    {
+        if (candidate == null) return false;
+        var netObj = candidate.GetComponentInParent<NetworkObject>();
+        if (netObj == null) return true;
+        return netObj.IsSpawned && netObj.IsOwner;
+    }
+
+    private void TryBindLocalPlayerTarget()
+    {
+        foreach (var netObj in FindObjectsByType<NetworkObject>(FindObjectsSortMode.None))
+        {
+            if (netObj.IsSpawned && netObj.IsOwner)
+            {
+                target = netObj.transform;
+                return;
+            }
+        }
     }
 
     private bool IsTargetOrChild(Transform hitTransform)

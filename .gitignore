@@ -39,4 +39,8 @@ Thumbs.db
 # ==============================
 .env
 *.jks
-*.keystore
+*.keystore**/.vs/
+*.csproj
+
+**/.vs/
+*.csproj

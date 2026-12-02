@@ -1,3 +1,4 @@
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -28,8 +29,40 @@ public class VirtualJoystick : MonoBehaviour, IDragHandler, IPointerDownHandler,
         }
     }
 
+    void Update()
+    {
+        if (!IsBoundToValidOwner())
+        {
+            TryBindLocalPlayerMovement();
+        }
+    }
+
+    private bool IsBoundToValidOwner()
+    {
+        if (playerMovement == null) return false;
+
+        var netObj = playerMovement.GetComponentInParent<NetworkObject>();
+        if (netObj == null) return true;
+
+        return netObj.IsSpawned && netObj.IsOwner;
+    }
+
+    private void TryBindLocalPlayerMovement()
+    {
+        foreach (var movement in FindObjectsByType<PlayerJoystickMovement>(FindObjectsSortMode.None))
+        {
+            var netObj = movement.GetComponentInParent<NetworkObject>();
+            if (netObj != null && netObj.IsSpawned && netObj.IsOwner)
+            {
+                playerMovement = movement;
+                return;
+            }
+        }
+    }
+
     public void OnPointerDown(PointerEventData eventData)
     {
+        if (!IsBoundToValidOwner()) TryBindLocalPlayerMovement();
         if (background == null || handle == null) return;
 
         // 1. 터치한 화면 좌표를 touchArea 로컬 좌표로 변환해 배경 위치 이동
@@ -49,6 +82,7 @@ public class VirtualJoystick : MonoBehaviour, IDragHandler, IPointerDownHandler,
 
     public void OnDrag(PointerEventData eventData)
     {
+        if (!IsBoundToValidOwner()) TryBindLocalPlayerMovement();
         if (background == null || handle == null || !background.gameObject.activeSelf) return;
 
         // 배경(background) 기준 로컬 좌표 계산

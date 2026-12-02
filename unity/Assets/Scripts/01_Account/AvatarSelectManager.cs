@@ -82,6 +82,7 @@ public class AvatarSelectManager : MonoBehaviour
         {
             Debug.LogWarning("선택된 아바타가 없습니다.");
         }
+
     }
 
     // 뒤로가기 버튼 클릭 시 호출되는 함수
