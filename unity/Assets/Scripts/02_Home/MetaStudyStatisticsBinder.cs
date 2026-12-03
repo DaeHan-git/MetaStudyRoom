@@ -6,7 +6,7 @@ using UnityEngine.UI;
 public class MetaStudyStatisticsBinder : MonoBehaviour
 {
     [Tooltip("For UI testing only. Turn off before connecting real data.")]
-    public bool useDemoData = true;
+    public bool useDemoData = false;
     [Tooltip("Daily goal in minutes for Home progress.")]
     public int dailyGoalMinutes = 180;
     public bool isStatisticsScene;
@@ -29,18 +29,47 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
     static readonly Color Muted = new Color32(125, 138, 146, 255);
     static readonly Color Green = new Color32(72, 124, 96, 255);
 
-    void Start()
+    async void Start()
     {
         page = GameObject.Find("Canvas/Page")?.transform;
-        if (page == null) { Debug.LogWarning("MetaStudy: Canvas/Page not found"); return; }
-        if (useDemoData) StudyRecordStore.SeedDemoIfEmpty();
-        displayedMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-        selectedDate = DateTime.Today;
-        Refresh();
+        if (page == null)
+        {
+            Debug.LogWarning("MetaStudy: Canvas/Page not found");
+            return;
+        }
+
+        useDemoData = false;
+        DateTime today = StudyRecordStore.Today;
+        displayedMonth = new DateTime(today.Year, today.Month, 1);
+        selectedDate = today;
+
+        await ReloadStudyRecordsAsync();
     }
+
+    public async void ReloadStudyRecords()
+    {
+        await ReloadStudyRecordsAsync();
+    }
+
+    private async System.Threading.Tasks.Task ReloadStudyRecordsAsync()
+    {
+        try
+        {
+            await StudyRecordStore.LoadAsync();
+            if (this == null) return;
+            Refresh();
+            Debug.Log("[Statistics] Firebase records loaded");
+        }
+        catch (Exception e)
+        {
+            if (this == null) return;
+            Debug.LogError("[Statistics] Firebase load failed: " + e.Message);
+        }
+    }
+
     public void Refresh()
     {
-        if (page == null) return;
+        if (page == null || !StudyRecordStore.IsLoaded) return;
         if (isHomeScene) RefreshHome();
         if (isStatisticsScene) RefreshStatistics();
     }
@@ -59,7 +88,7 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
     {
         Transform card = page.Find("TodayStudyCard");
         if (card == null) return;
-        int seconds = StudyRecordStore.SecondsOn(DateTime.Today);
+        int seconds = StudyRecordStore.SecondsOn(StudyRecordStore.Today);
         int goal = Mathf.Max(1, dailyGoalMinutes) * 60;
         int percent = Mathf.RoundToInt(100f * seconds / goal);
         TimeSpan t = TimeSpan.FromSeconds(seconds);
@@ -352,5 +381,5 @@ public class MetaStudyStatisticsBinder : MonoBehaviour
     }
     public void PreviousMonth() { displayedMonth = displayedMonth.AddMonths(-1); selectedDate = displayedMonth; Refresh(); }
     public void NextMonth() { displayedMonth = displayedMonth.AddMonths(1); selectedDate = displayedMonth; Refresh(); }
-    public void AddTestThirtyMinutes() { StudyRecordStore.AddStudySeconds(DateTime.Today, 1800); Refresh(); }
+    public void AddTestThirtyMinutes() { Debug.LogWarning("Demo study records are disabled."); }
 }
