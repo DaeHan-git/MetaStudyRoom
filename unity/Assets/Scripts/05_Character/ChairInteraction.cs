@@ -1,6 +1,7 @@
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using System.Collections.Generic;
 
 public class ChairInteraction : MonoBehaviour
 {
@@ -54,9 +55,13 @@ public class ChairInteraction : MonoBehaviour
         if (!TryGetPointerDownPosition(out Vector2 pointerPos))
             return;
 
-        // UI(조이스틱, 버튼 등) 위를 터치/클릭한 경우 무시
+        Debug.Log("[착석 테스트] 입력 감지");
+
         if (IsPointerOverUI(pointerPos))
+        {
+            Debug.LogWarning("[착석 테스트] UI가 클릭을 차단함");
             return;
+        }
 
         RefreshReferences();
         if (cam == null) return;
@@ -94,18 +99,37 @@ public class ChairInteraction : MonoBehaviour
         return false;
     }
 
+
     bool IsPointerOverUI(Vector2 screenPos)
     {
-        if (EventSystem.current == null) return false;
+        if (EventSystem.current == null)
+            return false;
 
-        if (Input.touchCount > 0)
+        PointerEventData eventData =
+            new PointerEventData(EventSystem.current);
+
+        eventData.position = screenPos;
+
+        List<RaycastResult> results =
+            new List<RaycastResult>();
+
+        EventSystem.current.RaycastAll(eventData, results);
+
+        foreach (RaycastResult result in results)
         {
-            int fingerId = Input.GetTouch(0).fingerId;
-            return EventSystem.current.IsPointerOverGameObject(fingerId);
+            if (result.module is UnityEngine.UI.GraphicRaycaster)
+            {
+                Debug.LogWarning(
+                    "[클릭 차단 UI] " + result.gameObject.name
+                );
+
+                return true;
+            }
         }
 
-        return EventSystem.current.IsPointerOverGameObject();
+        return false;
     }
+
 
     void TrySit()
     {
