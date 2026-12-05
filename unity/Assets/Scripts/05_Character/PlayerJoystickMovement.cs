@@ -1,3 +1,5 @@
+using System;
+using System.Threading.Tasks;
 using System.Collections;
 using System.Collections.Generic;
 using TMPro;
@@ -26,6 +28,70 @@ public class PlayerJoystickMovement : NetworkBehaviour
     public GameObject sitTimerTextObj;
     private TextMeshProUGUI sitTimerText;
     private float sittingTime = 0f;
+    private StudyTimerService studyTimer;
+    private bool timerReady;
+    private bool timerLoading;
+    private bool timerClosing;
+    private AwayModeController subscribedAway;
+
+    private async void InitializeStudyTimer()
+    {
+        if (!IsLocalControl || timerLoading || timerClosing || timerReady) return;
+        string roomId = RoomSelectionContext.RoomId;
+        if (string.IsNullOrEmpty(roomId)) return;
+        timerLoading = true;
+        try
+        {
+            studyTimer = StudyTimerService.GetOrCreate();
+            await studyTimer.InitializeRoomAsync(roomId);
+            if (timerClosing || !IsLocalControl)
+            {
+                await studyTimer.EndRoomAsync();
+                return;
+            }
+            timerReady = true;
+            UpdateTimerUI();
+        }
+        catch (Exception e)
+        {
+            Debug.LogError("[StudyTimer] 초기화 실패: " + e.Message);
+        }
+        finally { timerLoading = false; }
+    }
+
+    private void BindAwayTimer()
+    {
+        if (subscribedAway == awayModeController) return;
+        if (subscribedAway != null)
+            subscribedAway.OnAwayStateChanged -= HandleAwayChanged;
+        subscribedAway = awayModeController;
+        if (subscribedAway != null)
+            subscribedAway.OnAwayStateChanged += HandleAwayChanged;
+    }
+
+    private void HandleAwayChanged(bool away)
+    {
+        if (!IsLocalControl || !isSitting || !timerReady || timerClosing) return;
+        if (away) PauseTimer();
+        else studyTimer.ResumeStudy();
+        UpdateTimerUI();
+    }
+
+    private async void PauseTimer()
+    {
+        if (studyTimer == null || !timerReady) return;
+        try { await studyTimer.PauseStudyAsync(); }
+        catch (Exception e) { Debug.LogWarning("[StudyTimer] 저장 실패: " + e.Message); }
+    }
+
+    private async void CloseTimerOnDespawn()
+    {
+        timerClosing = true;
+        timerReady = false;
+        if (studyTimer == null || timerLoading) return;
+        try { await studyTimer.EndRoomAsync(); }
+        catch (Exception e) { Debug.LogWarning("[StudyTimer] 종료 저장 실패: " + e.Message); }
+    }
 
     [Header("Away Mode Reference")]
     [Tooltip("자리비움(true)일 때 앉기 타이머를 일시정지하고, 공부중(false)일 때 재개합니다.")]
@@ -99,6 +165,8 @@ public class PlayerJoystickMovement : NetworkBehaviour
         if (IsOwner)
         {
             LocalInstance = this;
+            timerClosing = false;
+            InitializeStudyTimer();
             RefreshLocalBindings();
             ApplyInitialSitUIState();
 
@@ -126,6 +194,10 @@ public class PlayerJoystickMovement : NetworkBehaviour
         if (IsOwner)
         {
             SceneManager.sceneLoaded -= OnSceneLoaded;
+            if (subscribedAway != null)
+                subscribedAway.OnAwayStateChanged -= HandleAwayChanged;
+            subscribedAway = null;
+            CloseTimerOnDespawn();
             if (LocalInstance == this)
             {
                 LocalInstance = null;
@@ -214,6 +286,8 @@ public class PlayerJoystickMovement : NetworkBehaviour
         {
             awayModeController = FindFirstObjectByType<AwayModeController>(FindObjectsInactive.Include);
         }
+
+        BindAwayTimer();
 
         if (joystickObj == null)
         {
@@ -310,8 +384,8 @@ public class PlayerJoystickMovement : NetworkBehaviour
             if (!isAway)
             {
                 sittingTime += Time.deltaTime;
-                UpdateTimerUI();
             }
+            UpdateTimerUI();
             return;
         }
 
@@ -350,9 +424,8 @@ public class PlayerJoystickMovement : NetworkBehaviour
     {
         if (sitTimerText != null)
         {
-            int minutes = Mathf.FloorToInt(sittingTime / 60f);
-            int seconds = Mathf.FloorToInt(sittingTime % 60f);
-            sitTimerText.text = string.Format("{0:00}:{1:00}", minutes, seconds);
+            sitTimerText.text = timerReady && studyTimer != null
+                ? studyTimer.FormattedTime : "--:--:--";
         }
     }
 
@@ -414,8 +487,18 @@ public class PlayerJoystickMovement : NetworkBehaviour
         if (!componentsInitialized) InitializeComponents();
         AutoBindUIReferences();
 
+        if (!timerReady || timerClosing)
+        {
+            InitializeStudyTimer();
+            Debug.LogWarning("[StudyTimer] 학습 기록을 불러온 후 다시 착석해 주세요.");
+            return;
+        }
+
         isSitting = true;
         sittingTime = 0f;
+        if (awayModeController != null)
+            awayModeController.SetAwayState(false);
+        studyTimer.StartStudy();
         joystickInput = Vector2.zero;
 
         UpdateTimerUI();
@@ -480,6 +563,7 @@ public class PlayerJoystickMovement : NetworkBehaviour
 
         float totalStudyDuration = sittingTime;
         isSitting = false;
+        PauseTimer();
         joystickInput = Vector2.zero;
 
         if (joystickObj != null)
@@ -637,6 +721,7 @@ public class PlayerJoystickMovement : NetworkBehaviour
     {
         if (!IsLocalControl) return;
         RefreshLocalBindings();
+        InitializeStudyTimer();
         MoveToSceneSpawnPoint();
         StartCoroutine(RebindAfterFrameRoutine());
     }

@@ -1,73 +1,141 @@
+
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Threading.Tasks;
+using Firebase.Firestore;
 using UnityEngine;
-
-[Serializable]
-public class StudyDayRecord
-{
-    public string date; // yyyy-MM-dd (local calendar date)
-    public int seconds;
-}
-
-[Serializable]
-public class StudyRecordCollection
-{
-    public List<StudyDayRecord> days = new List<StudyDayRecord>();
-}
 
 public static class StudyRecordStore
 {
-    const string Key = "MetaStudy.StudyDays.v1";
-    static StudyRecordCollection Read()
+    private static readonly Dictionary<string, int> records =
+        new Dictionary<string, int>();
+
+    private static string loadedUid;
+
+    private static int loadVersion;
+
+    public static bool IsLoaded { get; private set; }
+
+    // 한국 시간 기준 오늘 날짜
+    public static DateTime Today =>
+        DateTime.UtcNow.AddHours(9).Date;
+
+    // Firebase 학습 기록 불러오기
+    public static async Task LoadAsync()
     {
-        string json = PlayerPrefs.GetString(Key, "");
-        if (string.IsNullOrEmpty(json)) return new StudyRecordCollection();
-        var data = JsonUtility.FromJson<StudyRecordCollection>(json);
-        return data != null && data.days != null ? data : new StudyRecordCollection();
+        int version = ++loadVersion;
+
+        await FirebaseManager.InitializeAsync();
+
+        string uid = RoomFirestoreService.RequireUser();
+
+        if (loadedUid != uid)
+        {
+            records.Clear();
+            IsLoaded = false;
+            loadedUid = uid;
+        }
+
+        QuerySnapshot snapshot =
+            await FirebaseManager.Firestore
+                .Collection("users")
+                .Document(uid)
+                .Collection("dailyStats")
+                .GetSnapshotAsync(Source.Server);
+
+        RoomFirestoreService.RequireUser(uid);
+
+        // 이전 요청의 결과가 최신 데이터를 덮어쓰지 않도록 처리
+        if (version != loadVersion)
+            return;
+
+        var newRecords = new Dictionary<string, int>();
+
+        foreach (DocumentSnapshot doc in snapshot.Documents)
+        {
+            if (doc.TryGetValue<long>(
+                "totalSeconds", out long seconds))
+            {
+                newRecords[doc.Id] = (int)Math.Max(
+                    0L, Math.Min(int.MaxValue, seconds));
+            }
+        }
+
+        records.Clear();
+
+        foreach (var record in newRecords)
+        {
+            records[record.Key] = record.Value;
+        }
+
+        IsLoaded = true;
+
+        Debug.Log(
+            "[StudyRecordStore] 학습 기록 조회 완료: "
+            + records.Count + "일");
     }
-    static void Save(StudyRecordCollection data)
+
+    // 현재 로그인 계정의 데이터인지 확인
+    private static bool CanRead()
     {
-        PlayerPrefs.SetString(Key, JsonUtility.ToJson(data));
-        PlayerPrefs.Save();
+        return IsLoaded &&
+               !string.IsNullOrEmpty(loadedUid) &&
+               FirebaseManager.CurrentUserId == loadedUid;
     }
+
+    // 특정 날짜의 공부 시간
     public static int SecondsOn(DateTime date)
     {
-        string key = date.ToString("yyyy-MM-dd");
-        foreach (var day in Read().days) if (day.date == key) return day.seconds;
-        return 0;
+        if (!CanRead())
+            return 0;
+
+        string key = date.ToString(
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture);
+
+        return records.TryGetValue(key, out int seconds)
+            ? seconds : 0;
     }
-    public static int SecondsBetween(DateTime firstInclusive, DateTime lastInclusive)
+
+    // 특정 기간의 누적 공부 시간
+    public static int SecondsBetween(
+        DateTime firstInclusive,
+        DateTime lastInclusive)
     {
-        int sum = 0;
-        for (DateTime day = firstInclusive.Date; day <= lastInclusive.Date; day = day.AddDays(1))
+        long sum = 0;
+
+        for (DateTime day = firstInclusive.Date;
+             day <= lastInclusive.Date;
+             day = day.AddDays(1))
+        {
             sum += SecondsOn(day);
-        return sum;
+        }
+
+        return (int)Math.Min(int.MaxValue, sum);
     }
-    // Integration point for teammate 4: submit actual focused seconds, excluding pauses.
-    // Call only after the session is saved/confirmed, to avoid duplicate counting.
-    public static void AddStudySeconds(DateTime localDate, int seconds)
-    {
-        if (seconds <= 0) return;
-        var data = Read();
-        string key = localDate.ToString("yyyy-MM-dd");
-        var record = data.days.Find(x => x.date == key);
-        if (record == null) { record = new StudyDayRecord { date = key }; data.days.Add(record); }
-        record.seconds += seconds;
-        Save(data);
-    }
+
+    // 기존 테스트 코드와의 호환성 유지
     public static void SeedDemoIfEmpty()
     {
-        if (PlayerPrefs.HasKey(Key)) return;
-        DateTime today = DateTime.Today;
-        for (int i = 0; i < 14; i++)
-        {
-            if (i % 4 == 3) continue;
-            AddStudySeconds(today.AddDays(-i), (30 + (i * 37) % 150) * 60);
-        }
+        // 실제 Firebase 데이터 사용으로 비활성화
     }
+
+    public static void AddStudySeconds(
+        DateTime localDate, int seconds)
+    {
+        Debug.LogWarning(
+            "학습 기록은 StudyFirestoreService에서 저장해야 합니다.");
+    }
+
+    // 메모리에 보관된 기록만 초기화
+    // Firebase의 실제 학습 기록은 삭제하지 않음
     public static void ClearAll()
     {
-        PlayerPrefs.DeleteKey(Key);
-        PlayerPrefs.Save();
+        loadVersion++;
+
+        records.Clear();
+        loadedUid = null;
+        IsLoaded = false;
     }
 }
