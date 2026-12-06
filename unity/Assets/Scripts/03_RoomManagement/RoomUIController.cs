@@ -71,9 +71,22 @@ public class RoomUIController : MonoBehaviour
     public Button certificateButton;
     public Button openCreateButton;
     public TMP_InputField joinPasswordInput;
+    public Button joinPasswordConfirmButton;
+    private RoomRecord pendingPrivateRoom;
     public TMP_Text listStatusText;
     public Transform roomContent;
     public Button roomCardTemplate;
+
+    [Header("2-1. 방장 전용 방 삭제 확인 팝업")]
+    public GameObject deleteConfirmPanel;
+    public TMP_Text deleteConfirmText;
+    public Button deleteConfirmButton;
+    public Button deleteCancelButton;
+    private RoomRecord pendingDeleteRoom;
+    private bool deletingRoom;
+
+    bool DeleteUIReady => deleteConfirmPanel != null && deleteConfirmText != null
+        && deleteConfirmButton != null && deleteCancelButton != null;
 
     [Header("3. 방 만들기 화면")]
     public Button createBackButton;
@@ -167,20 +180,33 @@ public class RoomUIController : MonoBehaviour
         bool busy = creatingRoom || enteringRoom || selectingRoom;
         openCreateButton.interactable = serverReady && !busy && !loadingRooms;
         submitRoomButton.interactable = serverReady && !busy;
+        if (searchInput != null) searchInput.interactable = !selectingRoom;
+        if (joinPasswordConfirmButton != null)
+            joinPasswordConfirmButton.interactable = serverReady && !busy && !loadingRooms && pendingPrivateRoom != null;
+        if (joinPasswordInput != null)
+            joinPasswordInput.interactable = !busy && !loadingRooms;
         confirmMapButton.interactable = !busy;
         mapBackButton.interactable = !busy;
         createBackButton.interactable = !busy;
         foreach (var card in visibleCards)
         {
-            if (card != null)
-                card.GetComponent<Button>().interactable = serverReady && !busy && !loadingRooms;
+            if (card == null) continue;
+            bool canClick = serverReady && !busy && !loadingRooms;
+            card.GetComponent<Button>().interactable = canClick;
+            foreach (var child in card.GetComponentsInChildren<Button>(true))
+                if (child != card.GetComponent<Button>() && child.name == "DeleteButton")
+                    child.interactable = canClick;
         }
+        if (deleteConfirmButton != null)
+            deleteConfirmButton.interactable = pendingDeleteRoom != null && !deletingRoom;
+        if (deleteCancelButton != null)
+            deleteCancelButton.interactable = pendingDeleteRoom != null && !deletingRoom;
     }
 
     // 새로고침 버튼이 필요하면 이 public 함수를 OnClick에 연결합니다.
     public async void ReloadRooms()
     {
-        if (loadingRooms || this == null) return;
+        if (loadingRooms || selectingRoom || this == null) return;
         loadingRooms = true;
         serverReady = false;
         listError = "";
@@ -191,7 +217,7 @@ public class RoomUIController : MonoBehaviour
             await FirebaseManager.InitializeAsync();
             if (this == null) return;
             string uid = RoomFirestoreService.RequireUser();
-            QuerySnapshot snapshot = await RoomFirestoreService.ActivePublicRooms()
+            QuerySnapshot snapshot = await RoomFirestoreService.ActiveRooms()
                 .GetSnapshotAsync(Source.Server);
             if (this == null) return;
             RoomFirestoreService.RequireUser(uid);
@@ -250,13 +276,14 @@ public class RoomUIController : MonoBehaviour
         {
             privateToggle.group = null;
             privateToggle.SetIsOnWithoutNotify(false);
-            privateToggle.interactable = false;
-            privateToggle.gameObject.SetActive(false);
+            privateToggle.interactable = true;
+            privateToggle.gameObject.SetActive(true);
+            privateToggle.onValueChanged.AddListener(UpdatePasswordField);
         }
         UpdatePasswordField(false);
 
         openCreateButton.onClick.AddListener(OpenCreate);
-        searchInput.onValueChanged.AddListener(_ => RefreshList());
+        searchInput.onValueChanged.AddListener(_ => { if (!selectingRoom) RefreshList(); });
         allButton.onClick.AddListener(() => SetFilter("전체"));
         codingButton.onClick.AddListener(() => SetFilter(Coding));
         languageButton.onClick.AddListener(() => SetFilter(Language));
@@ -273,7 +300,17 @@ public class RoomUIController : MonoBehaviour
         confirmMapButton.onClick.AddListener(ConfirmMap);
 
         roomCardTemplate.gameObject.SetActive(false);
-        if (joinPasswordInput != null) joinPasswordInput.gameObject.SetActive(false);
+        if (joinPasswordConfirmButton != null)
+            joinPasswordConfirmButton.onClick.AddListener(ConfirmPrivatePassword);
+        HideJoinPassword();
+        if (deleteConfirmPanel != null) deleteConfirmPanel.SetActive(false);
+        if (DeleteUIReady)
+        {
+            deleteConfirmButton.onClick.AddListener(ConfirmDeleteRoom);
+            deleteCancelButton.onClick.AddListener(CancelDeleteRoom);
+        }
+        else
+            Debug.LogWarning("[RoomDelete] 삭제 확인 팝업의 4개 Inspector 참조를 연결해 주세요.");
         listStatusText.text = "";
 
         Show(roomListPanel);
@@ -444,6 +481,7 @@ public class RoomUIController : MonoBehaviour
 
     void Show(GameObject panel)
     {
+        HideJoinPassword();
         roomListPanel.SetActive(panel == roomListPanel);
         createRoomPanel.SetActive(panel == createRoomPanel);
         mapSelectPanel.SetActive(panel == mapSelectPanel);
@@ -475,12 +513,37 @@ public class RoomUIController : MonoBehaviour
 
     void UpdatePasswordField(bool isPrivate)
     {
-        if (passwordLabel != null) passwordLabel.SetActive(false);
+        if (passwordLabel != null) passwordLabel.SetActive(isPrivate);
         if (createPasswordInput != null)
         {
-            createPasswordInput.text = "";
-            createPasswordInput.gameObject.SetActive(false);
+            if (!isPrivate) createPasswordInput.SetTextWithoutNotify("");
+            createPasswordInput.gameObject.SetActive(isPrivate);
         }
+    }
+
+    // 2단계: 비공개 방 생성에 필요한 입력값 검증.
+    bool CanSubmitRoom()
+    {
+        if (privateToggle == null || !privateToggle.isOn) return true;
+        if (createPasswordInput == null)
+        {
+            createStatusText.text = "입장 비밀번호 입력창을 연결해 주세요.";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(createPasswordInput.text))
+        {
+            createStatusText.text = "입장 비밀번호를 입력해 주세요.";
+            createPasswordInput.ActivateInputField();
+            return false;
+        }
+        if (createPasswordInput.text.Length < RoomFirestoreService.MinRoomPasswordLength ||
+            createPasswordInput.text.Length > RoomFirestoreService.MaxRoomPasswordLength)
+        {
+            createStatusText.text = "입장 비밀번호는 4~64자로 입력해 주세요.";
+            createPasswordInput.ActivateInputField();
+            return false;
+        }
+        return true;
     }
 
     void OpenMaps()
@@ -536,6 +599,8 @@ public class RoomUIController : MonoBehaviour
             roomNameInput.ActivateInputField();
             return;
         }
+        if (!CanSubmitRoom()) return;
+        createStatusText.text = "";
         creatingRoomAfterMap = true;
         Show(mapSelectPanel);
         SelectMap(confirmedMap);
@@ -545,6 +610,11 @@ public class RoomUIController : MonoBehaviour
     {
         if (!serverReady || creatingRoom || enteringRoom || selectingRoom) return;
         creatingRoomAfterMap = false;
+        if (!CanSubmitRoom())
+        {
+            Show(createRoomPanel);
+            return;
+        }
         string sceneName = GetMapSceneName(confirmedMap);
         if (!CanEnterMap(confirmedMap, sceneName, createStatusText))
         {
@@ -559,11 +629,18 @@ public class RoomUIController : MonoBehaviour
             string uid = RoomFirestoreService.RequireUser();
             string[] categories = { "coding", "language", "certificate" };
             int[] capacities = { 2, 4, 6, 8 };
+            bool isPrivate = privateToggle != null && privateToggle.isOn;
+            string password = isPrivate ? createPasswordInput.text : null;
             createdId = await RoomFirestoreService.CreateAsync(uid,
                 roomNameInput.text, categories[categoryDropdown.value],
                 MapId(confirmedMap), capacities[maxPeopleDropdown.value],
-                textChatToggle.isOn, voiceChatToggle.isOn);
+                textChatToggle.isOn, voiceChatToggle.isOn, isPrivate, password);
             if (this == null) return;
+
+            // 방장은 생성 직후 비밀번호 재입력 없이 아바타를 선택합니다.
+            if (isPrivate && createPasswordInput != null)
+                createPasswordInput.SetTextWithoutNotify("");
+
             RoomRecord room = await RoomFirestoreService.GetActiveAsync(uid, createdId);
             if (this == null) return;
             filter = "전체";
@@ -594,12 +671,14 @@ public class RoomUIController : MonoBehaviour
 
     void SetFilter(string value)
     {
+        if (selectingRoom) return;
         filter = value;
         RefreshList();
     }
 
     void RefreshList()
     {
+        HideJoinPassword();
         foreach (var card in visibleCards)
         {
             if (card == null) continue;
@@ -619,6 +698,7 @@ public class RoomUIController : MonoBehaviour
         }
         listStatusText.text = "";
         string keyword = searchInput.text.Trim();
+        string currentUid = FirebaseManager.CurrentUserId;
         foreach (RoomRecord room in rooms)
         {
             string category = CategoryLabel(room.CategoryId);
@@ -631,13 +711,29 @@ public class RoomUIController : MonoBehaviour
             {
                 if (label.name == "RoomTitle") label.text = room.Title;
                 if (label.name == "RoomInfo")
-                    label.text = $"{category} · {map} · {room.CurrentMembers}/{room.MaxMembers}명 · 공개";
+                    label.text = $"{category} · {map} · {room.CurrentMembers}/{room.MaxMembers}명 · {(room.IsPrivate ? "비공개" : "공개")}";
             }
+            // STEP 4: RoomCardTemplate 하위 LockIcon에만 적용합니다.
+            foreach (var img in card.GetComponentsInChildren<Image>(true))
+                if (img.name == "LockIcon")
+                {
+                    img.raycastTarget = false;
+                    img.gameObject.SetActive(room.IsPrivate);
+                }
             Sprite photo = room.MapId == "school" ? schoolImage
                          : room.MapId == "library" ? libraryImage : cafeImage;
             if (photo != null)
                 foreach (var img in card.GetComponentsInChildren<Image>(true))
                     if (img.name == "Thumbnail") img.sprite = photo;
+            // 방 카드의 자식 Button만 사용합니다. 방장에게만 표시합니다.
+            foreach (var child in card.GetComponentsInChildren<Button>(true))
+            {
+                if (child == card || child.name != "DeleteButton") continue;
+                bool isOwner = !string.IsNullOrEmpty(currentUid) && room.IsOwner(currentUid);
+                child.gameObject.SetActive(isOwner && DeleteUIReady);
+                if (isOwner && DeleteUIReady)
+                    child.onClick.AddListener(() => RequestDeleteRoom(room));
+            }
             card.onClick.AddListener(() => SelectRoom(room));
             card.interactable = !enteringRoom && !creatingRoom && !selectingRoom;
             card.gameObject.SetActive(true);
@@ -647,9 +743,72 @@ public class RoomUIController : MonoBehaviour
             listStatusText.text = "조건에 맞는 스터디룸이 없어요.";
     }
 
+    void RequestDeleteRoom(RoomRecord room)
+    {
+        if (!serverReady || loadingRooms || creatingRoom || enteringRoom || selectingRoom
+            || !DeleteUIReady || room == null) return;
+        string uid = FirebaseManager.CurrentUserId;
+        if (string.IsNullOrEmpty(uid) || !room.IsOwner(uid))
+        {
+            listStatusText.text = "방장만 방을 삭제할 수 있어요.";
+            return;
+        }
+        HideJoinPassword();
+        pendingDeleteRoom = room;
+        // 기존 선택 잠금을 재사용하여 팝업 중 다른 방 선택/검색/생성을 막습니다.
+        selectingRoom = true;
+        deleteConfirmText.text = $"[{room.Title}] 방을 삭제할까요?\n참여자가 없는 방만 삭제할 수 있어요.";
+        deleteConfirmPanel.transform.SetAsLastSibling();
+        deleteConfirmPanel.SetActive(true);
+        UpdateControls();
+    }
+
+    void ClearDeletePrompt()
+    {
+        pendingDeleteRoom = null;
+        deletingRoom = false;
+        selectingRoom = false;
+        if (deleteConfirmPanel != null) deleteConfirmPanel.SetActive(false);
+        UpdateControls();
+    }
+
+    void CancelDeleteRoom()
+    {
+        if (deletingRoom || pendingDeleteRoom == null) return;
+        ClearDeletePrompt();
+    }
+
+    async void ConfirmDeleteRoom()
+    {
+        if (deletingRoom || pendingDeleteRoom == null || !DeleteUIReady) return;
+        string roomId = pendingDeleteRoom.Id;
+        deletingRoom = true;
+        deleteConfirmText.text = "방 삭제 중...";
+        UpdateControls();
+        try
+        {
+            string uid = RoomFirestoreService.RequireUser();
+            await RoomFirestoreService.CloseAsync(uid, roomId);
+            if (this == null) return;
+            rooms.RemoveAll(r => r.Id == roomId);
+            Debug.Log("[RoomDelete] 방 삭제 완료: " + roomId);
+            ClearDeletePrompt();
+            // 서버에서 최신 활성 방 목록을 다시 조회합니다.
+            ReloadRooms();
+        }
+        catch (Exception e)
+        {
+            if (this == null) return;
+            Debug.LogWarning("[RoomDelete] 방 삭제 실패: " + e);
+            ClearDeletePrompt();
+            listStatusText.text = "방 삭제 실패: " + e.Message;
+        }
+    }
+
     async void SelectRoom(RoomRecord selectedRoom)
     {
         if (!serverReady || enteringRoom || creatingRoom || selectingRoom || loadingRooms) return;
+        HideJoinPassword();
         selectingRoom = true;
         UpdateControls();
         try
@@ -662,6 +821,19 @@ public class RoomUIController : MonoBehaviour
                 listStatusText.text = "이미 인원이 가득 찬 방이에요.";
                 return;
             }
+            if (room.IsPrivate && room.OwnerUid != uid)
+            {
+                if (joinPasswordInput == null || joinPasswordConfirmButton == null)
+                {
+                    listStatusText.text = "비밀번호 입력창과 확인 버튼을 Inspector에 연결해 주세요.";
+                    return;
+                }
+                pendingPrivateRoom = room;
+                joinPasswordInput.gameObject.SetActive(true);
+                joinPasswordConfirmButton.gameObject.SetActive(true);
+                listStatusText.text = $"[{room.Title}] 입장 비밀번호를 입력해 주세요.";
+                return;
+            }
             string map = MapLabel(room.MapId);
             if (!CanEnterMap(map, GetMapSceneName(map), listStatusText)) return;
             ShowAvatar(room, uid);
@@ -671,6 +843,78 @@ public class RoomUIController : MonoBehaviour
             if (this == null) return;
             listStatusText.text = "방 선택 실패: " + e.Message;
             Debug.LogError("[Firestore] " + e);
+        }
+        finally
+        {
+            selectingRoom = false;
+            if (this != null) UpdateControls();
+        }
+    }
+
+    void HideJoinPassword()
+    {
+        pendingPrivateRoom = null;
+        if (joinPasswordInput != null)
+        {
+            joinPasswordInput.SetTextWithoutNotify("");
+            joinPasswordInput.gameObject.SetActive(false);
+        }
+        if (joinPasswordConfirmButton != null)
+            joinPasswordConfirmButton.gameObject.SetActive(false);
+    }
+
+    async void ConfirmPrivatePassword()
+    {
+        if (!serverReady || loadingRooms || creatingRoom || enteringRoom || selectingRoom
+            || pendingPrivateRoom == null || joinPasswordInput == null) return;
+        string password = joinPasswordInput.text;
+        if (string.IsNullOrWhiteSpace(password) ||
+            password.Length < RoomFirestoreService.MinRoomPasswordLength ||
+            password.Length > RoomFirestoreService.MaxRoomPasswordLength)
+        {
+            listStatusText.text = "입장 비밀번호는 4~64자로 입력해 주세요.";
+            return;
+        }
+        string roomId = pendingPrivateRoom.Id;
+        selectingRoom = true;
+        UpdateControls();
+        listStatusText.text = "비밀번호 확인 중...";
+        try
+        {
+            string uid = RoomFirestoreService.RequireUser();
+            bool approved = await RoomFirestoreService.VerifyPrivatePasswordAsync(uid, roomId, password);
+            if (this == null) return;
+            if (approved)
+            {
+                RoomRecord room = await RoomFirestoreService.GetActiveAsync(uid, roomId);
+                if (this == null) return;
+                if (room.IsFull && !room.MemberUids.Contains(uid))
+                {
+                    HideJoinPassword();
+                    listStatusText.text = "이미 인원이 가득 찬 방이에요.";
+                    return;
+                }
+                string map = MapLabel(room.MapId);
+                if (!CanEnterMap(map, GetMapSceneName(map), listStatusText))
+                {
+                    HideJoinPassword();
+                    return;
+                }
+                HideJoinPassword();
+                Debug.Log("[PRIVATE STEP 6] 비공개 방 승인 완료: " + roomId);
+                ShowAvatar(room, uid);
+            }
+            else
+            {
+                joinPasswordInput.SetTextWithoutNotify("");
+                listStatusText.text = "비밀번호가 일치하지 않거나 방 상태가 변경됐어요. 10초 후 다시 시도해 주세요.";
+            }
+        }
+        catch (Exception e)
+        {
+            if (this == null) return;
+            joinPasswordInput.SetTextWithoutNotify("");
+            listStatusText.text = "비밀번호 확인 실패: " + e.Message;
         }
         finally
         {
