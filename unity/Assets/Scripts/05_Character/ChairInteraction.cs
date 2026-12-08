@@ -1,7 +1,7 @@
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.EventSystems;
-using System.Collections.Generic;
 
 public class ChairInteraction : MonoBehaviour
 {
@@ -9,6 +9,12 @@ public class ChairInteraction : MonoBehaviour
     public Transform sitPosition; // 앉을 자리 (비워두면 의자 위치)
     public float interactionDistance = 5f; // 상호작용 가능한 거리
     public LayerMask raycastLayerMask = ~0; // 레이캐스트 대상 레이어
+
+    private static int lastProcessedFrame = -1;
+    private static ChairInteraction lastHitChair = null;
+
+    private static readonly List<RaycastResult> raycastResultsCache = new List<RaycastResult>();
+    private static VirtualJoystick cachedJoystick;
 
     private PlayerJoystickMovement localPlayerMovement;
     private Camera cam;
@@ -30,6 +36,11 @@ public class ChairInteraction : MonoBehaviour
             cam = Camera.main != null && Camera.main.isActiveAndEnabled
                 ? Camera.main
                 : FindFirstObjectByType<Camera>();
+        }
+
+        if (cachedJoystick == null || !cachedJoystick.isActiveAndEnabled)
+        {
+            cachedJoystick = FindFirstObjectByType<VirtualJoystick>();
         }
 
         if (localPlayerMovement == null || !localPlayerMovement.IsLocalControl)
@@ -55,25 +66,31 @@ public class ChairInteraction : MonoBehaviour
         if (!TryGetPointerDownPosition(out Vector2 pointerPos))
             return;
 
-        Debug.Log("[착석 테스트] 입력 감지");
-
-        if (IsPointerOverUI(pointerPos))
+        if (Time.frameCount != lastProcessedFrame)
         {
-            Debug.LogWarning("[착석 테스트] UI가 클릭을 차단함");
-            return;
+            lastProcessedFrame = Time.frameCount;
+            lastHitChair = null;
+
+            Debug.Log("[착석 테스트] 입력 감지");
+
+            if (IsPointerBlockedByNonJoystickUI(pointerPos))
+            {
+                return;
+            }
+
+            RefreshReferences();
+            if (cam == null) return;
+
+            Ray ray = cam.ScreenPointToRay(pointerPos);
+            if (Physics.Raycast(ray, out RaycastHit hit, 200f, raycastLayerMask, QueryTriggerInteraction.Ignore))
+            {
+                lastHitChair = hit.collider.GetComponentInParent<ChairInteraction>();
+            }
         }
 
-        RefreshReferences();
-        if (cam == null) return;
-
-        Ray ray = cam.ScreenPointToRay(pointerPos);
-        if (Physics.Raycast(ray, out RaycastHit hit, 200f, raycastLayerMask, QueryTriggerInteraction.Ignore))
+        if (lastHitChair == this)
         {
-            ChairInteraction hitChair = hit.collider.GetComponentInParent<ChairInteraction>();
-            if (hitChair == this)
-            {
-                TrySit();
-            }
+            TrySit();
         }
     }
 
@@ -99,37 +116,36 @@ public class ChairInteraction : MonoBehaviour
         return false;
     }
 
-
-    bool IsPointerOverUI(Vector2 screenPos)
+    bool IsPointerBlockedByNonJoystickUI(Vector2 screenPos)
     {
         if (EventSystem.current == null)
             return false;
 
-        PointerEventData eventData =
-            new PointerEventData(EventSystem.current);
+        RefreshReferences();
 
-        eventData.position = screenPos;
-
-        List<RaycastResult> results =
-            new List<RaycastResult>();
-
-        EventSystem.current.RaycastAll(eventData, results);
-
-        foreach (RaycastResult result in results)
+        PointerEventData eventData = new PointerEventData(EventSystem.current)
         {
-            if (result.module is UnityEngine.UI.GraphicRaycaster)
-            {
-                Debug.LogWarning(
-                    "[클릭 차단 UI] " + result.gameObject.name
-                );
+            position = screenPos
+        };
 
-                return true;
-            }
+        raycastResultsCache.Clear();
+        EventSystem.current.RaycastAll(eventData, raycastResultsCache);
+
+        foreach (RaycastResult result in raycastResultsCache)
+        {
+            if (!(result.module is UnityEngine.UI.GraphicRaycaster))
+                continue;
+
+            // 조이스틱 터치 영역/배경/핸들은 3D 의자 클릭을 막지 않도록 예외 처리
+            if (cachedJoystick != null && cachedJoystick.IsJoystickAreaObject(result.gameObject))
+                continue;
+
+            Debug.LogWarning("[클릭 차단 UI] " + result.gameObject.name);
+            return true;
         }
 
         return false;
     }
-
 
     void TrySit()
     {

@@ -14,6 +14,8 @@ public class VirtualJoystick : MonoBehaviour, IDragHandler, IPointerDownHandler,
     private RectTransform touchArea;
     private Vector2 inputVector;
 
+    public RectTransform TouchArea => touchArea;
+
     void Awake()
     {
         touchArea = GetComponent<RectTransform>();
@@ -35,6 +37,14 @@ public class VirtualJoystick : MonoBehaviour, IDragHandler, IPointerDownHandler,
         {
             TryBindLocalPlayerMovement();
         }
+    }
+
+    public bool IsJoystickAreaObject(GameObject target)
+    {
+        if (target == null) return false;
+        if (touchArea != null && target.transform.IsChildOf(touchArea)) return true;
+        if (background != null && target.transform.IsChildOf(background)) return true;
+        return false;
     }
 
     private bool IsBoundToValidOwner()
