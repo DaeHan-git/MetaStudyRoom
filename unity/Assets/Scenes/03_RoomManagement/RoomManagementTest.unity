@@ -17082,6 +17082,34 @@ PrefabInstance:
       propertyPath: m_SizeDelta.x
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_text
+      value: "\uCC44\uD305 \uC785\uB825"
+      objectReference: {fileID: 0}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontSize
+      value: 40
+      objectReference: {fileID: 0}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontAsset
+      value: 
+      objectReference: {fileID: 11400000, guid: 88cde69ab6637e64497ce7915f3c715d, type: 2}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontStyle
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontSizeBase
+      value: 40
+      objectReference: {fileID: 0}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: 502633764386208942, guid: 88cde69ab6637e64497ce7915f3c715d, type: 2}
+    - target: {fileID: 2769274262424607757, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 2815517600300466220, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
       propertyPath: m_IsActive
       value: 1
@@ -17114,9 +17142,29 @@ PrefabInstance:
       propertyPath: m_SizeDelta.y
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: 4603191251085021012, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontSize
+      value: 40
+      objectReference: {fileID: 0}
+    - target: {fileID: 4603191251085021012, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontAsset
+      value: 
+      objectReference: {fileID: 11400000, guid: 88cde69ab6637e64497ce7915f3c715d, type: 2}
+    - target: {fileID: 4603191251085021012, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_fontSizeBase
+      value: 40
+      objectReference: {fileID: 0}
+    - target: {fileID: 4603191251085021012, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: 502633764386208942, guid: 88cde69ab6637e64497ce7915f3c715d, type: 2}
+    - target: {fileID: 4603191251085021012, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 5113888488399753895, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
       propertyPath: m_AnchoredPosition.y
-      value: 0.00079345703
+      value: 0.00024414062
       objectReference: {fileID: 0}
     - target: {fileID: 5531937454107459741, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
       propertyPath: m_LocalPosition.x
@@ -17178,6 +17226,10 @@ PrefabInstance:
       propertyPath: m_AnchoredPosition.y
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: 7525413535532199186, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_IsActive
+      value: 1
+      objectReference: {fileID: 0}
     - target: {fileID: 8485409787642429839, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
       propertyPath: m_IsActive
       value: 1
@@ -17197,6 +17249,10 @@ PrefabInstance:
     - target: {fileID: 8849766957669720539, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
       propertyPath: m_Name
       value: KeepRout
+      objectReference: {fileID: 0}
+    - target: {fileID: 8849766957669720539, guid: ea2a610534c4f644f9a0e338f4f4ddea, type: 3}
+      propertyPath: m_IsActive
+      value: 1
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
